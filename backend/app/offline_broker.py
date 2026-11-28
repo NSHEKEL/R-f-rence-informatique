@@ -799,8 +799,8 @@ class OfflineBroker:
                                 local["superseded"] = True
                                 self.store.put(db, "session-archive:" + self._session_key() + ":" + local["uuid"], local)
                                 self.store.put(db, self._session_key(), local)
-                            elif local and not local.get("superseded") and mapping and status["cash_session"] and status["cash_session"]["id"] == mapping["cash_session_id"]:
-                                local.update(baseline=status["cash_session"], covered_event_ids=status["covered_event_ids"], server_session_id=mapping["cash_session_id"])
+                            elif local and mapping and status["cash_session"] and status["cash_session"]["id"] == mapping["cash_session_id"] and not self._till_issue(db):
+                                local.update(baseline=status["cash_session"], covered_event_ids=status["covered_event_ids"], server_session_id=mapping["cash_session_id"], superseded=False)
                                 self.store.put(db, self._session_key(), local)
                         self.online = True
                         self.refusal = None

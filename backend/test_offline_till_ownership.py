@@ -257,6 +257,33 @@ class OfflineTillOwnershipTests(unittest.TestCase):
         self.assertIsNone(self.command("request", method="GET", path="/cash-sessions/current"))
         print("REVIEW_SERVER_CLOSED current=None old_events_preserved=2 no_resurrection=True", flush=True)
 
+    def test_superseded_provisional_reuses_its_confirmed_mapping_on_next_outage(self):
+        self.prepare(provisional=True)
+        self.disconnect()
+        original = self.command("request", method="POST", path="/cash-sessions/open", data={"opening_balance": 170000})
+        self.sale(original["id"])
+        self.start("server")
+        request = urllib.request.Request(self.server + "/api/cash-sessions/open", data=json.dumps({"opening_balance": 190000}).encode(), headers={"Content-Type": "application/json", "Authorization": "Bearer " + self.admin, "X-Workstation-Name": "PC-AUTRE"})
+        with urllib.request.urlopen(request, timeout=35) as response:
+            foreign = json.load(response)
+        self.assertFalse(self.command("sync", wait=True)["journal_session"])
+        self.http("server", "/cash-sessions/close", {"cash_session_id": foreign["id"], "closing_balance": 190000}, self.admin)
+        for _ in range(2):
+            self.assertEqual(self.command("sync", wait=True)["pending"], [])
+        self.disconnect()
+        resumed = self.command("request", method="GET", path="/cash-sessions/current")
+        self.sale(resumed["id"])
+        self.start("server")
+        state = self.command("sync", wait=True)
+        print("MAPPING_REUSE_PROBE " + json.dumps({"original_id": original["id"], "resumed_id": resumed["id"], "pending": len(state["pending"])}), flush=True)
+        self.assertEqual(resumed["id"], original["id"])
+        self.assertEqual(state["pending"], [])
+        with sqlite3.connect(self.root / "server" / "business.sqlite3") as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM offline_sessions").fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT COUNT(*),COUNT(DISTINCT client_id),SUM(total) FROM sales").fetchone(), (2, 2, 200))
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM offline_events WHERE kind='open'").fetchone()[0], 1)
+        print("REVIEW_MAPPING_REUSE same_journal=True openings=1 sales=2 pending=0", flush=True)
+
     def test_legacy_empty_workstation_is_explicitly_unverified(self):
         self.prepare()
         with sqlite3.connect(self.root / "server" / "business.sqlite3") as db:
