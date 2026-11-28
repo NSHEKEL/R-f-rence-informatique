@@ -30,7 +30,7 @@ function visit(node) {
 }
 visit(page);
 
-function setup({ online = false, locked = false, rows = [product], refused = 0 } = {}) {
+function setup({ online = false, locked = false, rows = [product], pageRows = [product], refused = 0 } = {}) {
   let remoteCalls = 0;
   const commands = [], errors = [];
   let cart = [];
@@ -61,7 +61,7 @@ function setup({ online = false, locked = false, rows = [product], refused = 0 }
     require: path => path === 'axios' ? { __esModule: true, default: transport } : { desktopOffline: desktop } });
   evaluate(readFileSync(`${__dirname}/src/api/client.ts`, 'utf8').replaceAll('import.meta.env.VITE_API_URL', 'undefined'), context);
   let enqueue;
-  Object.assign(context, { api: output.default, axios, products: [product], filtered: [product], scanCodes, stockLimit, allowNegativeStock: false,
+  Object.assign(context, { api: output.default, axios, products: pageRows, filtered: pageRows, scanCodes, stockLimit, allowNegativeStock: false,
     readPosteSettings: () => ({ scanner_auto_add: true }),
     useScanner: (callback, onError) => { enqueue = scanQueue(callback, onError); },
     setQuery: value => { context.query = value; }, setProducts: callback => { context.products = callback(context.products); },
@@ -114,6 +114,28 @@ test('first outage falls back to broker; empty or refused catalogue never adds a
     assert.ok(view.errors.length);
     if (config.refused) assert.match(view.errors[0], /Lecture refusée/);
   }
+});
+
+test('Enter falls back to an accented product name on 404, but not on a genuine code conflict', async () => {
+  const coffee = { ...product, name: 'Café moulu', qr_code: 'ÉTÉ' };
+  for (const query of ['CAFÉ MOULU', 'café']) {
+    const view = setup({ rows: [coffee], pageRows: [coffee] });
+    await view.search(query);
+    assert.equal(view.cart.length, 1);
+    assert.equal(view.cart[0].product.name, coffee.name);
+    assert.equal(view.cart[0].quantity, 1);
+    assert.ok(view.errors.every(error => !error));
+    assert.equal(view.remoteCalls(), 0);
+  }
+  const conflict = setup({ rows: [coffee], pageRows: [coffee], refused: 409 });
+  await conflict.search('ÉTÉ');
+  assert.equal(conflict.cart.length, 0);
+  assert.match(conflict.errors[0], /Lecture impossible/);
+  const empty = setup({ rows: [], pageRows: [] });
+  await empty.search('café');
+  assert.equal(empty.cart.length, 0);
+  assert.match(empty.errors[0], /Aucun article/);
+  console.log('LEGACY_TEXT_ENTER_OK exact_name=True partial_name=True empty_safe=True conflict_safe=True remote_requests=0');
 });
 
 test('a locked broker is not used for local scanner lookup', async () => {

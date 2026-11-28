@@ -68,7 +68,7 @@ def catalogue_scanned_product(rows, code, index=None):
     if index is None:
         def stored_key(raw):
             raw = raw or ""
-            if not value.isascii() or (not raw.isascii() and raw.lower() == value):
+            if not raw.isascii() and raw.lower() == value:
                 raise ValueError("Actualisez le catalogue pour vérifier ce code avec le serveur")
             return raw.translate(str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz"))
 

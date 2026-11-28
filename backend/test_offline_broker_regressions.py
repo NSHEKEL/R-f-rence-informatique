@@ -2,12 +2,42 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+from urllib.parse import quote
 
 from app.offline_broker import BrokerError, OfflineBroker
 
 
 @unittest.skipUnless(sys.platform == "win32", "Journal Windows / DPAPI")
 class OfflineBrokerRegressionTests(unittest.TestCase):
+    def test_legacy_catalogue_accented_text_is_not_a_code_conflict(self):
+        with tempfile.TemporaryDirectory() as root:
+            broker = OfflineBroker(root)
+            broker.identity = {"scope": "shop", "server": "http://server", "user_id": 1}
+            claims, rights = {"iss": "shop", "sub": "1"}, {"caisse", "vente_nouvelle"}
+            product = {"id": 1, "name": "Café moulu", "sku": "CAFE-1", "qr_code": "ÉTÉ", "active": True,
+                "barcodes": [{"id": 1, "code": "café", "active": False}], "packagings": []}
+            with broker.store.connection() as db:
+                broker.store.put(db, "active-catalogue:test", "catalogue:shop:1:False")
+                broker.store.put(db, "catalogue:shop:1:False", {"payload": {"products": [product]}, "at": 0})
+            with patch.object(broker, "_auth", return_value=({}, claims, rights)), patch.object(broker, "_local_session", return_value={"id": -1}), patch.object(broker, "_session_key", return_value="test"), patch.object(broker, "_remote") as remote:
+                self.assertEqual(broker.request("GET", "/products/by-code/CAFE-1")["id"], product["id"])
+                for query in ("CAFÉ MOULU", "café", "inconnu accentué"):
+                    with self.assertRaises(BrokerError) as text:
+                        broker.request("GET", "/products/by-code/" + quote(query, safe=""))
+                    print(f"LEGACY_TEXT_LOOKUP_PROBE status={text.exception.status} expected=404")
+                    self.assertEqual(text.exception.status, 404)
+                for query in ("ÉTÉ", "été"):
+                    with self.assertRaises(BrokerError) as code:
+                        broker.request("GET", "/products/by-code/" + quote(query, safe=""))
+                    self.assertEqual(code.exception.status, 409)
+                with broker.store.connection() as db:
+                    broker.store.put(db, "catalogue:shop:1:False", {"payload": {"products": []}, "at": 0})
+                with self.assertRaises(BrokerError) as empty:
+                    broker.request("GET", "/products/by-code/" + quote("café", safe=""))
+                self.assertEqual(empty.exception.status, 404)
+                remote.assert_not_called()
+        print("LEGACY_TEXT_SEARCH_OK accented_name_http=404 ambiguous_real_code_http=409 ascii_code_http=200 empty_http=404 remote_requests=0")
+
     def test_scan_uses_active_snapshot_without_network_even_before_outage_is_probed(self):
         with tempfile.TemporaryDirectory() as root:
             broker = OfflineBroker(root)
