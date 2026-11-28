@@ -1,6 +1,7 @@
 import copy
 import hashlib
 import json
+import ipaddress
 import math
 import secrets
 import threading
@@ -366,9 +367,12 @@ class OfflineBroker:
         if owner == device["id"]:
             return None
         access = self.store.get(db, "till-access:" + self._session_key(), {})
-        if access.get("allowed") and access.get("session_id") == source["id"] and access.get("workstation") == owner and access.get("device_id") == device["id"]:
-            return None
         code = "till_workstation_unverified" if not owner else "till_other_workstation"
+        try:
+            ipaddress.ip_address(owner)
+            code = "till_workstation_unverified"
+        except ValueError:
+            pass
         if access.get("session_id") == source["id"] and access.get("workstation") == owner:
             code = access.get("code", code)
         reason = f"Votre caisse est ouverte sur le poste {owner}. Vendez depuis ce poste, ou clôturez-la puis ouvrez-en une sur ce poste." if owner else "Cette ancienne caisse ne précise pas son poste d'origine. Clôturez-la puis ouvrez-en une sur ce poste pour vendre hors ligne."

@@ -168,16 +168,33 @@ class OfflineTillOwnershipTests(unittest.TestCase):
         self.sale(self.original["id"])
         print("PHASE1_CONFLICT_CONTINUES new_local_sale=True originals_conserved=True", flush=True)
 
-    def test_legacy_ip_same_device_has_signed_attestation(self):
+    def test_legacy_ip_reassigned_to_same_cashier_is_never_offline_proof(self):
         self.prepare(owner="127.0.0.1")
-        self.assertIsNone(self.command("state")["issue"])
+        self.assertEqual(self.command("state")["issue"]["code"], "till_workstation_unverified")
         self.disconnect()
-        self.sale(self.original["id"])
+        self.refused_sale(self.original["id"], "till_workstation_unverified")
+        self.assertEqual(self.command("state")["pending"], [])
         self.start("server")
-        self.assertEqual(self.command("sync", wait=True)["pending"], [])
         with sqlite3.connect(self.root / "server" / "business.sqlite3") as db:
             self.assertEqual(db.execute("SELECT workstation FROM cash_sessions").fetchone()[0], "127.0.0.1")
-        print("PHASE1_LEGACY_IP signed_same_device=True adopted=True replayed=True original_workstation_preserved=True", flush=True)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM sales").fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM offline_events").fetchone()[0], 0)
+        print("REVIEW_SEC_IP_REUSE online_sale=True offline_refused=True provisional_events=0 original_till_preserved=True", flush=True)
+
+    def test_legacy_ip_never_attaches_preexisting_signed_transactions(self):
+        self.prepare()
+        self.disconnect()
+        self.sale(self.original["id"])
+        with sqlite3.connect(self.root / "server" / "business.sqlite3") as db:
+            db.execute("UPDATE cash_sessions SET workstation='127.0.0.1' WHERE id=?", (self.original["id"],))
+        self.start("server")
+        state = self.command("sync", wait=True)
+        self.assertEqual(len(state["pending"]), 2)
+        self.assertTrue(any(row["code"] == "till_workstation_unverified" for row in state["pending"]))
+        with sqlite3.connect(self.root / "server" / "business.sqlite3") as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM sales").fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM offline_sessions").fetchone()[0], 0)
+        print("REVIEW_SEC_REPLAY refused=True pending_originals=2 attached_sales=0", flush=True)
 
     def test_existing_journal_never_bypasses_known_foreign_till_refusal(self):
         self.prepare()
@@ -207,6 +224,20 @@ class OfflineTillOwnershipTests(unittest.TestCase):
 
 
 class TillOwnershipPolicyTests(unittest.TestCase):
+    def test_previous_ip_attestation_cannot_authorize_a_reassigned_ip(self):
+        from app.offline_broker import OfflineBroker
+
+        broker = OfflineBroker.__new__(OfflineBroker)
+        broker.identity = {"scope": "shop", "user_id": 1}
+        broker.store = Mock()
+        values = {
+            "cache:session:shop:1:/cash-sessions/current": {"id": 7, "workstation": "192.168.1.20"},
+            "device": {"id": "new-device"},
+            "till-access:session:shop:1": {"allowed": True, "session_id": 7, "workstation": "192.168.1.20", "device_id": "new-device"},
+        }
+        broker.store.get.side_effect = lambda db, key, default=None: values.get(key, default)
+        self.assertEqual(broker._till_issue(None)["code"], "till_workstation_unverified")
+
     def test_exact_device_and_legacy_ip_proof_never_rely_on_user_equality(self):
         from app.till_ownership import till_access
 
@@ -225,14 +256,14 @@ class TillOwnershipPolicyTests(unittest.TestCase):
         device.workstation_ip = "192.168.1.21"
         self.assertFalse(till_access(db, session, device)["allowed"])
         device.workstation_ip = "192.168.1.20"
-        self.assertTrue(till_access(db, session, device)["allowed"])
+        self.assertFalse(till_access(db, session, device)["allowed"])
         db.query.return_value.filter_by.return_value.count.return_value = 2
         ambiguous = till_access(db, session, device)
         self.assertFalse(ambiguous["allowed"])
         self.assertEqual(ambiguous["code"], "till_workstation_unverified")
         session.workstation = None
         self.assertFalse(till_access(db, session, device)["allowed"])
-        print("PHASE1_POLICY empty_or_ambiguous_refused=True same_uuid_allowed=True legacy_requires_registered_ip=True", flush=True)
+        print("PHASE1_POLICY empty_or_ip_refused=True same_uuid_allowed=True no_ip_equivalence=True", flush=True)
 
     def test_registered_original_workstation_name_is_used_without_changing_identity(self):
         from app.till_ownership import till_access

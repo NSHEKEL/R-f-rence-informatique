@@ -13,9 +13,7 @@ def till_access(db, session, device):
     try:
         address = ipaddress.ip_address(owner)
         legacy = True
-        same_ip = ipaddress.ip_address(device.workstation_ip) == address
-        devices = db.query(OfflineDevice).filter_by(workstation_ip=device.workstation_ip, active=True).count()
-        allowed = same_ip and devices == 1
+        allowed = False
     except (ValueError, TypeError):
         pass
     result = {"session_id": session.id, "workstation": owner, "device_id": device.id, "allowed": allowed}
