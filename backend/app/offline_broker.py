@@ -541,12 +541,13 @@ class OfflineBroker:
             return receipt
 
     def _detail(self, db, session, claims, rights, *, include_movements=False):
+        baseline = session.get("baseline") or {}
         result = {"sales": [], "expenses": [], "expenses_total": 0, "cash_expenses": 0, "entries_total": 0, "exits_total": 0,
                   "cash_sales": 0, "other_sales": 0, "mobile_money_sales": 0, "sales_count": 0, "total_sales": 0,
-                  "cash_refunds": 0, "refunds_total": 0, "cash_settlements": 0, "deposits_total": 0, "payments": {}, **session.get("baseline", {}),
+                  "cash_refunds": 0, "refunds_total": 0, "cash_settlements": 0, "deposits_total": 0, "payments": {}, **baseline,
                   "id": session["id"], "opened_at": session["opened_at"], "opening_balance": session["opening_balance"],
                   "opened_by": claims["user"], "closed_at": session.get("closed_at"), "note": session["note"],
-                  "business_day": session["opened_at"][:10], "provisional_uuid": session["uuid"], "mobile_money_to_cash": session["mobile_money_to_cash"]}
+                  "business_day": (baseline.get("business_day") or "") if baseline else session["opened_at"][:10], "provisional_uuid": session["uuid"], "mobile_money_to_cash": session["mobile_money_to_cash"]}
         payments = dict(result.get("payments") or {})
         entries = exits = cash_expenses = mobile_expenses = 0
         covered = set(session.get("covered_event_ids", []))
@@ -575,7 +576,6 @@ class OfflineBroker:
                 result["expenses_total"] = (result.get("expenses_total") or 0) + payload["amount"]
                 result["expenses"] = [*(result.get("expenses") or []), payload]
         groups = group_payments(payments)
-        baseline = session.get("baseline") or {}
         old_groups = group_payments(baseline.get("payments") or {})
         mobile_adjustment = groups["mobile_money"] - old_groups["mobile_money"] - mobile_expenses if session["mobile_money_to_cash"] else 0
         starting = baseline.get("expected_cash") if baseline else session["opening_balance"]
@@ -661,14 +661,17 @@ class OfflineBroker:
                 if path in {"/cash-sessions/current", "/cash-sessions/today"}:
                     local = self.store.get(db, self._session_key())
                     if session is None and (self._till_issue(db) or (local and local.get("superseded"))):
-                        current = self.store.get(db, "cache:" + self._session_key() + ":/cash-sessions/current")
-                        if path.endswith("today") and current is None and local and local.get("closed_at"):
-                            return self._detail(db, local, claims, rights)
-                        return current
-                    today = session or self.store.get(db, self._session_key())
-                    if path.endswith("current") and today and today.get("closed_at"):
+                        view = self.store.get(db, "cache:" + self._session_key() + ":/cash-sessions/current")
+                        if path.endswith("today") and view is None and local and local.get("closed_at"):
+                            view = self._detail(db, local, claims, rights)
+                    else:
+                        today = session or local
+                        view = self._detail(db, today, claims, rights) if today else None
+                    if path.endswith("current"):
+                        return None if view and view.get("closed_at") else view
+                    if view and view.get("closed_at") and view.get("business_day") != datetime.fromtimestamp(self.store.clock(db), timezone.utc).strftime("%Y-%m-%d"):
                         return None
-                    return self._detail(db, today, claims, rights) if today else None
+                    return view
                 if path == "/cash-sessions":
                     latest = self.store.get(db, self._session_key())
                     return [self._detail(db, latest, claims, rights)] if latest else []

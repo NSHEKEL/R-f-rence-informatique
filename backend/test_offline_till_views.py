@@ -64,6 +64,27 @@ class OfflineTillViewTests(unittest.TestCase):
         self.rights.remove("soldes_consulter")
         self.assertIsNone(self.broker.request("GET", "/cash-sessions/-17/movements")[0]["amount"])
 
+    def test_closed_today_uses_server_business_day_and_corrected_utc_clock(self):
+        self.assertIsNotNone(self.today())
+        self.broker.store.clock.return_value += 86400
+        print("NEXT_DAY_PROBE today_present=" + str(self.today() is not None), flush=True)
+        self.assertIsNone(self.today())
+        self.assertIsNone(self.broker.request("GET", "/cash-sessions/current"))
+        self.assertEqual(len(self.broker.request("GET", "/cash-sessions")), 1)
+        self.session.update(closed_at=None, superseded=False)
+        self.assertIsNotNone(self.today())
+        self.session.update(closed_at="2026-11-28T12:00:00+00:00", superseded=True)
+        self.broker.store.clock.return_value -= 86400
+        self.session["opened_at"] = "2026-11-27T23:00:00+00:00"
+        self.assertEqual(self.today()["business_day"], "2026-11-28")
+        self.session["baseline"]["business_day"] = ""
+        self.assertIsNone(self.today())
+        self.session["baseline"] = {}
+        self.session["opened_at"] = "2026-11-28T08:00:00+00:00"
+        self.assertIsNotNone(self.today())
+        self.broker.store.clock.return_value += 86400
+        self.assertIsNone(self.today())
+
 
 if __name__ == "__main__":
     unittest.main()
