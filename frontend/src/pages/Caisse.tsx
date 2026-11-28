@@ -1,5 +1,5 @@
 import { apiErrorMessage } from "../lib/apiErrors";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import axios from "axios";
 import { Link } from "react-router-dom";
 import { CheckCircle2, Lock, Printer, ShoppingCart, Unlock, Wallet } from "lucide-react";
@@ -40,6 +40,8 @@ export default function Caisse() {
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const [movements, setMovements] = useState<CashMovement[]>([]);
+  const [movementsStatus, setMovementsStatus] = useState<"loading" | "ready" | "unavailable">("ready");
+  const loadGeneration = useRef(0);
   const [movementType, setMovementType] = useState<"in" | "out">("in");
   const [movementAmount, setMovementAmount] = useState("");
   const [movementReason, setMovementReason] = useState("");
@@ -57,14 +59,26 @@ export default function Caisse() {
   const format: ReceiptFormat = printing.receipt.width;
 
   const load = useCallback(async () => {
+    const generation = ++loadGeneration.current;
     const [session, sessions] = await Promise.all([
       api.get<CashSessionDetail | null>("/cash-sessions/today"),
       canClosures ? api.get<CashSession[]>("/cash-sessions", { params: { limit: 15 } }) : Promise.resolve({ data: [] }),
     ]);
-    const rows = session.data ? (await api.get<CashMovement[]>(`/cash-sessions/${session.data.id}/movements`)).data : [];
+    if (generation !== loadGeneration.current) return;
     setToday(session.data);
     setHistory(sessions.data);
-    setMovements(rows);
+    setMovements([]);
+    setMovementsStatus(session.data ? "loading" : "ready");
+    if (session.data) {
+      try {
+        const rows = (await api.get<CashMovement[]>(`/cash-sessions/${session.data.id}/movements`)).data;
+        if (generation !== loadGeneration.current) return;
+        setMovements(rows);
+        setMovementsStatus("ready");
+      } catch {
+        if (generation === loadGeneration.current) setMovementsStatus("unavailable");
+      }
+    }
   }, [canClosures]);
 
   useEffect(() => {
@@ -430,12 +444,12 @@ export default function Caisse() {
           <div><label className="label">Motif obligatoire</label><input className="input" maxLength={1000} required value={movementReason} onChange={(e) => setMovementReason(e.target.value)} /></div>
           <button className="btn-primary self-end" disabled={saving || !movementReason.trim()}>Enregistrer</button>
         </form>}
-        <div className="overflow-x-auto"><table className="w-full text-sm">
+        {movementsStatus === "loading" ? <p role="status" className="py-3 text-sm text-slate-500">Chargement des mouvements…</p> : movementsStatus === "unavailable" ? <p role="alert" className="rounded-xl bg-amber-50 p-3 text-sm text-amber-900">Mouvements indisponibles sur ce poste. Reconnectez-vous pour les charger.</p> : <div className="overflow-x-auto"><table className="w-full text-sm">
           <thead><tr className="border-b text-left"><th className="py-2">Date</th><th>Opération</th><th>Motif</th><th>Poste</th><th className="text-right">Montant</th></tr></thead>
           <tbody>{movements.map((m) => <tr key={m.id} className="border-b border-slate-100">
             <td className="py-2">{new Date(m.created_at).toLocaleString("fr-FR")}</td><td>{m.type === "in" ? "Recette" : "Sortie"}</td><td>{m.reason}</td><td>{m.workstation || "—"}</td><td className="text-right">{formatXOF(m.amount)}</td>
           </tr>)}</tbody>
-        </table>{movements.length === 0 && <p className="py-3 text-sm text-slate-500">Aucun mouvement de caisse.</p>}</div>
+        </table>{movements.length === 0 && <p className="py-3 text-sm text-slate-500">Aucun mouvement de caisse.</p>}</div>}
       </div>}
 
       {today && <CashProductMovements session={today} history={history} version={version} />}
