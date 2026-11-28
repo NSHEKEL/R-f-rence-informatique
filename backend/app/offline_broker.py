@@ -625,7 +625,10 @@ class OfflineBroker:
                 if path in {"/cash-sessions/current", "/cash-sessions/today"}:
                     local = self.store.get(db, self._session_key())
                     if session is None and (self._till_issue(db) or (local and local.get("superseded"))):
-                        return self.store.get(db, "cache:" + self._session_key() + ":/cash-sessions/current")
+                        current = self.store.get(db, "cache:" + self._session_key() + ":/cash-sessions/current")
+                        if path.endswith("today") and current is None and local and local.get("closed_at"):
+                            return self._detail(db, local, claims, rights)
+                        return current
                     today = session or self.store.get(db, self._session_key())
                     if path.endswith("current") and today and today.get("closed_at"):
                         return None

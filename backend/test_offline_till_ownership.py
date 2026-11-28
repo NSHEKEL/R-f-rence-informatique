@@ -284,6 +284,25 @@ class OfflineTillOwnershipTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT COUNT(*) FROM offline_events WHERE kind='open'").fetchone()[0], 1)
         print("REVIEW_MAPPING_REUSE same_journal=True openings=1 sales=2 pending=0", flush=True)
 
+    def test_synced_offline_closure_remains_today_on_next_outage(self):
+        self.prepare()
+        self.disconnect()
+        self.sale(self.original["id"])
+        closed = self.command("request", method="POST", path="/cash-sessions/close", data={"cash_session_id": self.original["id"], "closing_balance": 170200, "note": "Clôture hors ligne"})
+        self.start("server")
+        for _ in range(2):
+            self.assertEqual(self.command("sync", wait=True)["pending"], [])
+        self.disconnect()
+        self.assertIsNone(self.command("request", method="GET", path="/cash-sessions/current"))
+        today = self.command("request", method="GET", path="/cash-sessions/today")
+        print("CLOSED_TODAY_PROBE " + json.dumps({"today": today and {"id": today["id"], "closed_at": today["closed_at"]}}), flush=True)
+        self.assertIsNotNone(today)
+        self.assertEqual(today["id"], closed["id"])
+        self.assertEqual(today["closed_at"], closed["closed_at"])
+        self.assertEqual(today["closing_balance"], 170200)
+        self.assertEqual(self.command("state")["pending"], [])
+        print("REVIEW_CLOSED_TODAY current=None today_closed=True reopening_prompt=False pending=0", flush=True)
+
     def test_legacy_empty_workstation_is_explicitly_unverified(self):
         self.prepare()
         with sqlite3.connect(self.root / "server" / "business.sqlite3") as db:
