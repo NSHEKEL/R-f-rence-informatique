@@ -22,7 +22,7 @@ from .offline_store import OfflineStore
 from .offline_refusals import refusal
 from .payment_totals import group_payments, physical_expected
 from .product_codes import catalogue_scanned_product
-from .schemas import CashMovementCreate, CashSessionClose, CashSessionOpen, ExpenseCreate, ProductPackagingInput, SaleCreate
+from .schemas import CashMovementCreate, CashSessionClose, CashSessionDetail, CashSessionOpen, CashSessionOut, ExpenseCreate, ProductPackagingInput, SaleCreate
 from .units import base_quantity, cached_packaging, quote_line
 
 
@@ -540,7 +540,7 @@ class OfflineBroker:
                 {"sale": sale, "snapshot": receipt, "catalogue_id": cached["snapshot_id"]}, auth["grant"], event_id)
             return receipt
 
-    def _detail(self, db, session, claims, rights):
+    def _detail(self, db, session, claims, rights, *, include_movements=False):
         result = {"sales": [], "expenses": [], "expenses_total": 0, "cash_expenses": 0, "entries_total": 0, "exits_total": 0,
                   "cash_sales": 0, "other_sales": 0, "mobile_money_sales": 0, "sales_count": 0, "total_sales": 0,
                   "cash_refunds": 0, "refunds_total": 0, "cash_settlements": 0, "deposits_total": 0, "payments": {}, **session.get("baseline", {}),
@@ -587,9 +587,13 @@ class OfflineBroker:
         result["net_sales"] = (result.get("total_sales") or 0) - (result.get("refunds_total") or 0)
         if session.get("closing"):
             result.update(session["closing"])
-        if "soldes_consulter" not in rights:
-            for key in ("opening_balance", "expected_cash", "cash_sales", "mobile_money_sales", "other_sales", "entries_total", "exits_total", "expenses_total", "cash_expenses", "total_sales", "net_sales", "payments", "payment_groups", "closing_balance", "kept_balance", "remitted_amount", "difference"):
-                result[key] = None
+        if "soldes_consulter" not in rights or (session.get("closed_at") and not {"caisse_z", "clotures_consulter"}.intersection(rights)):
+            metadata = {field: result.get(field) for field in CashSessionOut.model_fields}
+            for field in ("opening_balance", "closing_balance", "expected_balance", "difference"):
+                metadata[field] = None
+            result = {**CashSessionDetail(**metadata).model_dump(mode="json"), "provisional_uuid": session["uuid"]}
+        if include_movements:
+            result["movements"] = movements if "soldes_consulter" in rights else [{**row, "amount": None} for row in movements]
         return result
 
     def _cash_resource(self, db, path, claims, rights):
@@ -609,7 +613,7 @@ class OfflineBroker:
                 continue
             candidate = local if session_id is None else self.store.get(db, "session-archive:" + key + ":" + session_id)
             if candidate and requested in (candidate["id"], candidate.get("server_session_id"), (candidate.get("baseline") or {}).get("id")):
-                detail = self._detail(db, candidate, claims, rights)
+                detail = self._detail(db, candidate, claims, rights, include_movements=parts[2] == "movements")
                 return detail["movements"] if parts[2] == "movements" else detail
         cached = self.store.get(db, "cache:" + key + ":" + path)
         if cached is None:

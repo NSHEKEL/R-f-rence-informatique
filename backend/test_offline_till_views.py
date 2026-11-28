@@ -1,0 +1,69 @@
+import unittest
+from contextlib import nullcontext
+from datetime import datetime, timezone
+from unittest.mock import Mock
+
+from app.offline_broker import OfflineBroker
+from app.schemas import CashSessionDetail
+
+
+class OfflineTillViewTests(unittest.TestCase):
+    def setUp(self):
+        self.broker = OfflineBroker.__new__(OfflineBroker)
+        self.broker.identity = {"scope": "shop", "user_id": 1}
+        self.broker.online = False
+        self.broker.store = Mock()
+        self.broker.store.connection.return_value = nullcontext(None)
+        self.broker.store.events.return_value = []
+        self.broker.store.clock.return_value = datetime(2026, 11, 28, 15, tzinfo=timezone.utc).timestamp()
+        self.rights = {"caisse", "soldes_consulter", "caisse_z"}
+        self.user = {"id": 1, "name": "Caissier", "email": "cashier@example.test", "role": "vendeur", "active": True}
+        self.claims = {"iss": "shop", "sub": "1", "user": self.user}
+        self.broker._auth = Mock(return_value=({}, self.claims, self.rights))
+        self.session = {"uuid": "original", "id": -17, "server_session_id": 7, "superseded": True,
+                        "opened_at": "2026-11-28T08:00:00+00:00", "closed_at": "2026-11-28T12:00:00+00:00",
+                        "opening_balance": 170000, "note": "Clôture", "mobile_money_to_cash": False,
+                        "closing": {"closing_balance": 170200, "difference": 0, "kept_balance": 200, "remitted_amount": 170000},
+                        "baseline": {"id": 7, "business_day": "2026-11-28", "expected_cash": 170200,
+                                     "payments": {"Espèces": 200}, "total_sales": 200,
+                                     "sales": [{"id": 2, "reference": "ORIGINAL", "total": 200}],
+                                     "expenses": [{"amount": 37}], "deposits_total": 500}}
+        self.key = "session:shop:1"
+        self.values = {self.key: self.session, "cache:" + self.key + ":/cash-sessions/current": None}
+        self.broker.store.get.side_effect = lambda db, key, default=None: self.values.get(key, default)
+
+    def today(self):
+        return self.broker.request("GET", "/cash-sessions/today")
+
+    def test_closed_detail_uses_server_mask_without_closure_permissions(self):
+        self.rights.remove("caisse_z")
+        actual = self.today()
+        print("CLOSURE_MASK_PROBE opening=" + str(actual["opening_balance"]) + " closing=" + str(actual["closing_balance"]), flush=True)
+        expected = CashSessionDetail(id=-17, opened_at=self.session["opened_at"], closed_at=self.session["closed_at"], business_day="2026-11-28", opened_by=self.user, note="Clôture").model_dump(mode="json")
+        for field in ("opening_balance", "closing_balance", "expected_balance", "expected_cash", "difference", "cash_sales", "total_sales", "deposits_total", "sales", "expenses", "payments", "payment_groups", "kept_balance", "remitted_amount"):
+            self.assertEqual(actual.get(field), expected[field], field)
+        for permission in ("caisse_z", "clotures_consulter"):
+            self.rights.add(permission)
+            self.assertEqual(self.today()["closing_balance"], 170200)
+            self.rights.remove(permission)
+        self.rights.update({"caisse_z"})
+        self.rights.remove("soldes_consulter")
+        hidden = self.today()
+        self.assertIsNone(hidden["closing_balance"])
+        self.assertEqual(hidden["sales"], [])
+        self.assertEqual(self.session["closing"]["closing_balance"], 170200)
+
+    def test_movement_endpoint_keeps_its_own_amount_permissions(self):
+        self.broker.store.events.return_value = [{"state": "applied", "envelope": {"event": {
+            "session_id": "original", "id": "00000000-0000-0000-0000-000000000002", "kind": "movement",
+            "occurred_at": self.broker.store.clock.return_value, "device_id": "device",
+            "payload": {"type": "in", "amount": 37, "reason": "ORIGINAL"}}}}]
+        self.rights.remove("caisse_z")
+        self.assertNotIn("movements", self.today())
+        self.assertEqual(self.broker.request("GET", "/cash-sessions/-17/movements")[0]["amount"], 37)
+        self.rights.remove("soldes_consulter")
+        self.assertIsNone(self.broker.request("GET", "/cash-sessions/-17/movements")[0]["amount"])
+
+
+if __name__ == "__main__":
+    unittest.main()

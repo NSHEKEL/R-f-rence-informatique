@@ -360,7 +360,7 @@ class TillOwnershipPolicyTests(unittest.TestCase):
         rights = {"caisse", "soldes_consulter", "caisse_z"}
         broker._auth = Mock(return_value=({}, {"sub": "1"}, rights))
         broker._local_session = Mock(side_effect=AssertionError("Resource reads must not adopt a till"))
-        broker._detail = lambda db, session, claims, rights: {"id": session["id"], "movements": [{"reason": session["uuid"]}]}
+        broker._detail = lambda db, session, claims, rights, **kwargs: {"id": session["id"], "movements": [{"reason": session["uuid"]}]}
         key = "session:shop:1"
         values = {
             key: {"uuid": "new", "id": -20, "server_session_id": 20},
