@@ -3,6 +3,8 @@ from unittest.mock import patch
 from urllib.parse import quote
 
 from fastapi import HTTPException
+from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 import test_wholesale as wholesale
 from app import stock
@@ -11,6 +13,7 @@ from app.offline_crypto import private_key
 from app.product_codes import catalogue_code_index, catalogue_scanned_product, scanned_product
 from app.routers import offline
 from app.routers.products import _product_out
+from app.schemas import ProductCreate, ProductUpdate
 
 
 class ProductBarcodeTests(unittest.TestCase):
@@ -74,6 +77,54 @@ class ProductBarcodeTests(unittest.TestCase):
         with self.sessions() as db:
             self.assertEqual(db.get(ProductPackaging, packaging_id).barcode, "CARTON-NEW")
         print("CATALOGUE_SNAPSHOT_RACE_OK concurrent_update=True old_carton_factor=6 old_carton_price=500 new_code_not_mispriced=True")
+
+    def _catalogue_with_imported_long_location(self, active):
+        rayon, emplacement = "R" * 201, "É" * 250
+        csv = f"sku;nom;rayon;emplacement\nCSV-LONG;Import long;{rayon};{emplacement}\n"
+        imported = self.client.post("/api/products/import", files={"file": ("locations.csv", csv.encode("utf-8"))})
+        self.assertEqual(imported.status_code, 200, imported.text)
+        self.assertEqual(imported.json(), {"created": 1, "updated": 0, "errors": [], "duplicates": []})
+        with self.sessions() as db:
+            product = db.query(Product).filter_by(sku="CSV-LONG").one()
+            product_id = product.id
+            self.assertEqual((product.rayon, product.emplacement), (rayon, emplacement))
+            product.active = active
+            if not active:
+                db.add(Product(name="Doublon historique", sku="csv-long"))
+            db.commit()
+        self.app.include_router(offline.router)
+        with TestClient(self.app, raise_server_exceptions=False) as client, patch.object(offline.licensing, "has_feature", return_value=True), patch.object(offline, "signing_key", return_value=private_key()), patch.object(offline.products, "_product_out", wraps=_product_out) as validate:
+            response = client.get("/api/offline/catalogue")
+        print(f"CATALOGUE_LONG_LOCATION_PROBE active={active} csv_import_http=200 catalogue_http={response.status_code}")
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertTrue(all(call.args[0].active for call in validate.call_args_list))
+        body = response.json()["payload"]
+        self.assertEqual(catalogue_scanned_product(body["products"], self.product.sku, body["scan_index"])["id"], self.product.id)
+        if active:
+            cached = next(row for row in body["products"] if row["id"] == product_id)
+            self.assertEqual((cached["rayon"], cached["emplacement"]), (rayon, emplacement))
+            self.assertEqual(catalogue_scanned_product(body["products"], "CSV-LONG", body["scan_index"])["id"], product_id)
+        else:
+            self.assertNotIn(product_id, [row["id"] for row in body["products"]])
+            self.assertIsNone(catalogue_scanned_product(body["products"], "CSV-LONG", body["scan_index"]))
+        with self.sessions() as db:
+            product = db.get(Product, product_id)
+            self.assertEqual((product.rayon, product.emplacement, product.active), (rayon, emplacement, active))
+        print(f"CATALOGUE_LONG_LOCATION_OK active={active} location_preserved=True normal_product_scannable=True inactive_validation_skipped=True")
+
+    def test_inactive_imported_long_location_does_not_block_offline_catalogue(self):
+        self._catalogue_with_imported_long_location(False)
+
+    def test_active_imported_long_location_does_not_block_offline_catalogue(self):
+        self._catalogue_with_imported_long_location(True)
+
+    def test_location_write_limits_remain_enforced(self):
+        for schema in (ProductCreate, ProductUpdate):
+            for field in ("rayon", "emplacement"):
+                for value in (None, "", "R" * 200):
+                    self.assertEqual(getattr(schema.model_validate({"name": "Test", "sku": "TEST", field: value}), field), value)
+                with self.assertRaises(ValidationError):
+                    schema.model_validate({"name": "Test", "sku": "TEST", field: "R" * 201})
 
     def test_snapshot_index_empty_and_inactive_owner_collisions_match_server(self):
         with self.sessions() as db:

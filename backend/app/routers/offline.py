@@ -120,8 +120,13 @@ def catalogue(images: bool = False, device_id: str = "", db: Session = Depends(g
     include_images = bool(images and config.images and config.mode.startswith("image+"))
     query = db.query(Product).options(*products._catalogue_loading()).order_by(Product.name)
     all_products = query.all()
-    snapshots = [products._product_out(row, products._stock_allowed(db, user), include_images).model_dump(mode="json", exclude_none=True) for row in all_products]
-    rows = [row for row in snapshots if row["active"]]
+    rows = [products._product_out(row, products._stock_allowed(db, user), include_images).model_dump(mode="json", exclude_none=True) for row in all_products if row.active]
+    snapshots = rows + [
+        {**{key: getattr(row, key) for key in ("id", "active", "barcode", "sku", "qr_code")},
+         "barcodes": [{key: getattr(alias, key) for key in ("id", "active", "code", "label")} for alias in row.barcodes],
+         "packagings": [{key: getattr(pack, key) for key in ("id", "active", "barcode")} for pack in row.packagings]}
+        for row in all_products if not row.active
+    ]
     covered = [row.id for row in db.query(OfflineEvent).filter_by(device_id=device_id, user_id=user.id, state="applied").all()] if device_id else []
     body = {"user_id": user.id, "products": rows, "company": settings.get_company(db=db, _=user).model_dump(mode="json"), "display": config.model_dump(mode="json"), "covered_event_ids": covered}
     body["scan_index"] = catalogue_code_index(db, snapshots)

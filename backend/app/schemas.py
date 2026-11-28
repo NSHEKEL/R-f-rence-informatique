@@ -491,6 +491,8 @@ class ProductUpdate(ProductBase):
 
 
 class ProductOut(ProductBase):
+    rayon: Optional[str] = None
+    emplacement: Optional[str] = None
     client_uuid: Optional[str] = None
     stock_purchase_price: Optional[float] = None
     stock_value: Optional[float] = None
