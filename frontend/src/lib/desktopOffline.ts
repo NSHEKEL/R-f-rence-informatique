@@ -9,12 +9,19 @@ export interface DesktopAccount {
   warning?: string;
   expires_at?: number;
 }
+export interface OfflineIssue {
+  code: string;
+  message: string;
+  reason: string;
+  workstation?: string;
+}
 export interface JournalState {
   online: boolean;
   locked: boolean;
   checking: boolean;
   journal_session: boolean;
-  pending: { id: string; kind: string; state: string; reference: string; reason: string }[];
+  pending: { id: string; kind: string; state: string; reference: string; reason: string; code?: string; message?: string }[];
+  issue?: OfflineIssue | null;
   to_review?: { id: string; kind: string; state: string; reference: string; reason: string }[];
   last_synced: string | null;
   revoked?: boolean;
@@ -38,10 +45,10 @@ function remoteApi() {
 
 export class DesktopOfflineError extends Error {
   isAxiosError = true;
-  response: { status: number; data: { detail: string } };
-  constructor(status: number, message: string) {
+  response: { status: number; data: { detail: string; code?: string; reason?: string } };
+  constructor(status: number, message: string, code?: string, reason?: string) {
     super(message);
-    this.response = { status, data: { detail: message } };
+    this.response = { status, data: { detail: message, code, reason } };
   }
 }
 
@@ -84,7 +91,11 @@ export const desktopOffline = {
       body: JSON.stringify({ action, params }), signal: AbortSignal.timeout(action === "sync" ? 30000 : 15000),
     });
     const result = await response.json();
-    if (!response.ok) throw new DesktopOfflineError(response.status, typeof result.detail === "string" ? result.detail : "Opération locale impossible");
+    if (!response.ok) throw new DesktopOfflineError(response.status, typeof result.detail === "string" ? result.detail : "Opération locale impossible", result.code, result.reason);
+    if (action === "remember" && Object.prototype.hasOwnProperty.call(result, "issue") && JSON.stringify(state.issue ?? null) !== JSON.stringify(result.issue ?? null)) {
+      state = { ...state, issue: result.issue };
+      window.dispatchEvent(new Event("ri:queue"));
+    }
     return result as T;
   },
   async refresh(sync = false) {

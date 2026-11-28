@@ -18,6 +18,7 @@ from jose import JWTError, jwt
 from .offline_auth import AUDIENCE, TOKEN_TYPE
 from .offline_crypto import canonical, digest, fingerprint, sign
 from .offline_store import OfflineStore
+from .offline_refusals import refusal
 from .payment_totals import group_payments, physical_expected
 from .product_codes import catalogue_scanned_product
 from .schemas import CashMovementCreate, CashSessionClose, CashSessionOpen, ExpenseCreate, ProductPackagingInput, SaleCreate
@@ -25,9 +26,11 @@ from .units import base_quantity, cached_packaging, quote_line
 
 
 class BrokerError(Exception):
-    def __init__(self, status, message):
+    def __init__(self, status, message, code=None, reason=None):
         self.status = status
         self.message = message
+        self.code = code or ("offline_authorization_expired" if status == 401 else "security_refusal" if status == 403 else "sync_conflict")
+        self.reason = reason or message
         super().__init__(message)
 
 
@@ -44,6 +47,7 @@ class OfflineBroker:
         self.checking = False
         self.sync_lock = threading.Lock()
         self.last_synced = None
+        self.refusal = None
 
     def _url(self, server):
         parsed = urllib.parse.urlsplit(server)
@@ -67,10 +71,13 @@ class OfflineBroker:
                 return json.loads(raw)
         except urllib.error.HTTPError as error:
             try:
-                detail = json.loads(error.read(8192)).get("detail", "Accès refusé")
+                body = json.loads(error.read(8192))
+                detail = body.get("detail", "Accès refusé")
             except (ValueError, AttributeError):
+                body = {}
                 detail = "Réponse serveur invalide"
-            raise BrokerError(error.code, detail if isinstance(detail, str) else "Données refusées par le serveur") from None
+            issue = detail if isinstance(detail, dict) else body
+            raise BrokerError(error.code, issue.get("message", detail if isinstance(detail, str) else "Données refusées par le serveur"), issue.get("code"), issue.get("reason")) from None
         except (urllib.error.URLError, TimeoutError, OSError) as error:
             raise ConnectionError("Serveur injoignable") from error
 
@@ -95,7 +102,7 @@ class OfflineBroker:
                     or not claims["nbf"] - 60 <= now < claims["exp"] or claims["exp"] <= claims["auth_at"]):
                 raise ValueError("Autorisation expirée ou d'un autre poste")
             if auth.get("denied"):
-                raise BrokerError(403, auth["denied"])
+                raise BrokerError(403, auth["denied"], auth.get("denial_code", "offline_authorization_revoked"))
             return claims
         except BrokerError:
             raise
@@ -104,7 +111,7 @@ class OfflineBroker:
 
     def _auth(self, db, permission=None):
         if self.identity is None:
-            raise BrokerError(401, "Connectez-vous avec votre mot de passe sur ce poste")
+            raise BrokerError(401, "Connectez-vous avec votre mot de passe sur ce poste", (self.refusal or {}).get("code"), (self.refusal or {}).get("reason"))
         if self.checking:
             raise BrokerError(423, "Vérification des droits au retour du serveur, réessayez dans un instant")
         auth = self.store.get(db, self.identity["key"])
@@ -116,6 +123,7 @@ class OfflineBroker:
         return auth, claims, rights
 
     def login(self, server, email, password, trusted_fingerprint=None):
+        self.refusal = None
         server = self._url(server)
         email = email.strip().lower()
         nonce = secrets.token_urlsafe(32)
@@ -174,6 +182,7 @@ class OfflineBroker:
             servers = self.store.get(db, "servers", [])
             self.store.put(db, "servers", list(dict.fromkeys([*servers, server])))
         self.identity = {"server": server, "key": key, "scope": claims["iss"], "user_id": int(claims["sub"])}
+        self.refusal = None
         self._delegation(server, auth)
         self.sync(wait=True)
         return {**self.account(), "offline_ready": True}
@@ -233,6 +242,7 @@ class OfflineBroker:
             raise error
         claims = self._claims(auth, pinned, now)
         self.identity = {"server": server, "key": key, "scope": claims["iss"], "user_id": int(claims["sub"])}
+        self.refusal = None
         rights = sorted(set(claims["permissions"]) & set(auth.get("rights", claims["permissions"])))
         return {"access_token": auth["access_token"], "user": auth.get("user", claims["user"]), "rights": rights, "offline_ready": True, "offline": True, "expires_at": claims["exp"]}
 
@@ -347,6 +357,30 @@ class OfflineBroker:
     def _session_key(self):
         return "session:" + self.identity["scope"] + ":" + str(self.identity["user_id"])
 
+    def _till_issue(self, db):
+        source = self.store.get(db, "cache:" + self._session_key() + ":/cash-sessions/current")
+        if not source or source.get("closed_at"):
+            return None
+        device = self.store.get(db, "device")
+        owner = source.get("workstation") or ""
+        if owner == device["id"]:
+            return None
+        access = self.store.get(db, "till-access:" + self._session_key(), {})
+        if access.get("allowed") and access.get("session_id") == source["id"] and access.get("workstation") == owner and access.get("device_id") == device["id"]:
+            return None
+        code = "till_workstation_unverified" if not owner else "till_other_workstation"
+        if access.get("session_id") == source["id"] and access.get("workstation") == owner:
+            code = access.get("code", code)
+        reason = f"Votre caisse est ouverte sur le poste {owner}. Vendez depuis ce poste, ou clôturez-la puis ouvrez-en une sur ce poste." if owner else "Cette ancienne caisse ne précise pas son poste d'origine. Clôturez-la puis ouvrez-en une sur ce poste pour vendre hors ligne."
+        if access.get("session_id") == source["id"] and access.get("workstation") == owner:
+            reason = access.get("reason", reason)
+        return {**refusal(code, reason), "workstation": owner, "session_id": source["id"]}
+
+    def _require_local_till(self, db):
+        issue = self._till_issue(db)
+        if issue:
+            raise BrokerError(409, issue["reason"], issue["code"], issue["reason"])
+
     def remember(self, path, data, access_token=None):
         allowed = ("/settings/", "/categories", "/customers", "/cash-sessions", "/license")
         if not path.startswith(allowed) or len(canonical(data)) > 16_000_000:
@@ -356,6 +390,8 @@ class OfflineBroker:
             if not access_token or access_token != auth["access_token"]:
                 return {"cached": False}
             self.store.put(db, "cache:" + self._session_key() + ":" + path, data)
+            if path == "/cash-sessions/current":
+                return {"cached": True, "issue": self._till_issue(db) or self.refusal}
         return {"cached": True}
 
     def catalogue(self, images=False, cached_only=False):
@@ -413,10 +449,13 @@ class OfflineBroker:
             source = self.store.get(db, "cache:" + self._session_key() + ":/cash-sessions/current")
             previous = session.get("server_session_id", session.get("baseline", {}).get("id")) if session else None
             if source and not source.get("closed_at") and source["id"] != previous:
+                if self._till_issue(db):
+                    return None
                 return self._open(db, claims, {"opening_balance": source.get("opening_balance") or 0, "note": source.get("note") or ""}, source)
         return None
 
     def _open(self, db, claims, payload, source=None):
+        self._require_local_till(db)
         data = CashSessionOpen.model_validate(payload)
         if not math.isfinite(data.opening_balance) or data.opening_balance < 0:
             raise BrokerError(400, "Fonds initial invalide")
@@ -438,6 +477,7 @@ class OfflineBroker:
     def sale(self, payload, snapshot):
         with self.store.connection() as db:
             auth, claims, rights = self._auth(db, "vente_nouvelle")
+            self._require_local_till(db)
             session = self._local_session(db, claims, adopt=True)
             if session is None:
                 raise BrokerError(409, "Ouvrez votre caisse provisoire avant la vente")
@@ -577,6 +617,8 @@ class OfflineBroker:
                 if path == "/permissions/me":
                     return {"allowed": sorted(rights), "role": claims["user"]["role"]}
                 if path in {"/cash-sessions/current", "/cash-sessions/today"}:
+                    if session is None and self._till_issue(db):
+                        return self.store.get(db, "cache:" + self._session_key() + ":/cash-sessions/current")
                     today = session or self.store.get(db, self._session_key())
                     if path.endswith("current") and today and today.get("closed_at"):
                         return None
@@ -655,7 +697,11 @@ class OfflineBroker:
             if self.identity and not self.checking:
                 try:
                     self._auth(db)
-                except (BrokerError, ValueError):
+                except BrokerError as error:
+                    self.refusal = refusal(error.code, error.reason)
+                    self.identity = None
+                except ValueError:
+                    self.refusal = refusal("security_refusal", "Identité locale invalide")
                     self.identity = None
             servers = self.store.get(db, "servers", [])
             current = self.identity
@@ -670,6 +716,8 @@ class OfflineBroker:
                     event = item["envelope"]["event"]
                     visible = current and current["scope"] == scope and current["user_id"] == event["user_id"]
                     entries.append({"id": event["id"], "kind": event["kind"], "state": item["state"],
+                        "code": (item["result"] or {}).get("code", "sync_conflict") if visible else "",
+                        "message": (item["result"] or {}).get("message", refusal("sync_conflict", "")["message"]) if visible else "",
                         "reference": event["payload"].get("snapshot", {}).get("reference", event["kind"]) if visible else "Opération conservée",
                         "reason": (item["result"] or {}).get("reason", "") if visible else ""})
             local = self.store.get(db, self._session_key()) if current else None
@@ -685,7 +733,9 @@ class OfflineBroker:
                 else:
                     entries.append(ticket)
             close = db.execute("SELECT state FROM events WHERE id=?", (local.get("closing_event_id"),)).fetchone() if local and local.get("closed_at") else None
+            issue = (self._till_issue(db) if current else None) or self.refusal
         return {"online": self.online, "locked": current is None, "checking": self.checking,
+                "issue": issue,
                 "pending": entries, "to_review": to_review, "last_synced": self.last_synced, "journal_session": bool(local and (not local.get("closed_at") or not close or close["state"] != "applied"))}
 
     def sync(self, wait=False):
@@ -732,17 +782,22 @@ class OfflineBroker:
                             auth.update(access_token=status["access_token"], rights=status["rights"], user=status["user"])
                             self.store.put(db, selected["key"], auth)
                             self.store.clock(db, status["server_time"])
+                            self.store.put(db, "cache:" + self._session_key() + ":/cash-sessions/current", status["cash_session"])
+                            self.store.put(db, "till-access:" + self._session_key(), status.get("till_access") or {})
                             local = self.store.get(db, self._session_key())
                             mapping = next((row for row in status["sessions"] if local and row["id"] == local["uuid"]), None)
                             if local and mapping and status["cash_session"] and status["cash_session"]["id"] == mapping["cash_session_id"]:
                                 local.update(baseline=status["cash_session"], covered_event_ids=status["covered_event_ids"], server_session_id=mapping["cash_session_id"])
                                 self.store.put(db, self._session_key(), local)
                         self.online = True
+                        self.refusal = None
                         self._delegation(server, auth)
                     except BrokerError as error:
                         if error.status in {401, 403, 409}:
+                            self.refusal = refusal(error.code, error.reason)
                             with self.store.connection() as db:
                                 auth["denied"] = error.message
+                                auth["denial_code"] = error.code
                                 self.store.put(db, selected["key"], auth)
                             if self.identity == selected:
                                 self.identity = None
@@ -751,8 +806,10 @@ class OfflineBroker:
                     except ConnectionError:
                         self.online = False
                     except (JWTError, KeyError, TypeError, ValueError):
+                        self.refusal = refusal("security_refusal", "Réponse de droits non authentifiée : reconnectez-vous au serveur")
                         with self.store.connection() as db:
                             auth["denied"] = "Réponse de droits non authentifiée : reconnectez-vous au serveur"
+                            auth["denial_code"] = "security_refusal"
                             self.store.put(db, selected["key"], auth)
                         if self.identity == selected:
                             self.identity = None
@@ -781,7 +838,11 @@ class OfflineBroker:
                             for result in response["results"]:
                                 self.store.acknowledge(db, result["id"], result)
                                 synced += int(result["state"] == "applied")
-                    except (BrokerError, ConnectionError):
+                    except BrokerError as error:
+                        if selected and self.identity == selected:
+                            self.refusal = refusal(error.code, error.reason)
+                        break
+                    except ConnectionError:
                         break
                 self._push_central(pinned["shop_id"])
             result = self.state()

@@ -14,6 +14,8 @@ from .models import CashClosure, CashMovement, CashSession, OfflineCatalogue, Of
 from .offline_auth import current_account, read_grant
 from .offline_crypto import canonical, digest, fingerprint, verify
 from .permissions import has_permission
+from .offline_refusals import OfflineRefusal, error_refusal, refusal
+from .till_ownership import till_access
 from .schemas import CashMovementCreate, CashSessionClose, CashSessionOpen, ExpenseCreate, SaleCreate
 
 LOCK = threading.RLock()
@@ -115,8 +117,10 @@ def _attempt(db, event_id, claims, admin=None, regularize=False):
                 current = cash.lock_current_session(db, user)
                 source = payload.get("source_session_id")
                 if not regularize and (source or current is not None):
-                    if current is None or (source and current.id != source) or current.workstation != row.device_id or current.global_closure_id is not None:
-                        raise HTTPException(409, "Caisse d'origine fermée, consolidée ou ouverte sur un autre poste")
+                    access = till_access(db, current, db.get(OfflineDevice, row.device_id))
+                    if current is None or (source and current.id != source) or not access["allowed"] or current.global_closure_id is not None:
+                        code = access.get("code", "sync_conflict") if access else "sync_conflict"
+                        raise OfflineRefusal(409, code, "Caisse d'origine fermée, consolidée ou ouverte sur un autre poste")
                     other = db.query(OfflineSession).filter(OfflineSession.cash_session_id == current.id, OfflineSession.id != row.session_id).first()
                     if other is not None:
                         raise HTTPException(409, "Cette caisse appartient déjà à une autre session provisoire : récupérez sa clôture avant la session suivante")
@@ -140,7 +144,7 @@ def _attempt(db, event_id, claims, admin=None, regularize=False):
             result = {"cash_session_id": mapping.cash_session_id, "session_id": mapping.id}
         else:
             if mapping is None or mapping.cash_session_id is None:
-                raise HTTPException(409, "Ouverture provisoire pas encore rapprochée")
+                raise OfflineRefusal(409, "provisional_till_unreconciled", "Ouverture provisoire pas encore rapprochée")
             session = db.query(CashSession).filter_by(id=mapping.cash_session_id).with_for_update().one()
             if session.closed_at is not None or session.global_closure_id is not None:
                 raise HTTPException(409, "Caisse rapprochée déjà clôturée ; événement conservé sans modifier le Z")
@@ -234,7 +238,7 @@ def _attempt(db, event_id, claims, admin=None, regularize=False):
             return _ack(row)
         reason = error.detail if isinstance(error, HTTPException) else "Données de l'événement invalides : vérification administrateur nécessaire"
         row.state = "conflict"
-        row.result = json.dumps({"reason": reason}, ensure_ascii=False)
+        row.result = json.dumps({**error_refusal(error), "reason": reason}, ensure_ascii=False)
         db.commit()
         return _ack(row)
     except IntegrityError:
@@ -243,7 +247,7 @@ def _attempt(db, event_id, claims, admin=None, regularize=False):
         if row.state == "applied":
             return _ack(row)
         row.state = "conflict"
-        row.result = json.dumps({"reason": "Concurrence ou lien métier incompatible : ticket conservé pour vérification"})
+        row.result = json.dumps(refusal("sync_conflict", "Concurrence ou lien métier incompatible : ticket conservé pour vérification"))
         db.commit()
         return _ack(row)
 

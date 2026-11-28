@@ -1,0 +1,247 @@
+import json
+import sqlite3
+import sys
+import unittest
+import urllib.error
+import urllib.request
+import uuid
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import test_offline_workstation as workstation
+
+
+@unittest.skipUnless(sys.platform == "win32", "Scénario serveur et poste Windows / DPAPI")
+class OfflineTillOwnershipTests(unittest.TestCase):
+    setUp = workstation.WorkstationRestartTests.setUp
+    shutdown = workstation.WorkstationRestartTests.shutdown
+    start = workstation.WorkstationRestartTests.start
+    stop = workstation.WorkstationRestartTests.stop
+    http = workstation.WorkstationRestartTests.http
+    command = workstation.WorkstationRestartTests.command
+
+    def prepare(self, owner="same", provisional=False):
+        self.start("server")
+        self.start("poste")
+        self.server = f"http://127.0.0.1:{self.ports['server']}"
+        self.admin = self.http("server", "/auth/login", {"email": "admin", "password": "admin123"})["access_token"]
+        identity = self.http("server", "/offline/identity", token=self.admin)
+        account = self.command("login", server=self.server, email="admin", password="admin123", trusted_fingerprint=identity["fingerprint"])
+        self.assertTrue(account["offline_ready"])
+        self.device = self.http("poste", "/local-offline/bootstrap", {})["device_id"]
+        self.product = self.http("server", "/products", {"name": "Article caisse", "sku": "TILL-OWNERSHIP", "quantity": 20, "sale_price": 100}, self.admin)
+        self.original = None
+        if not provisional:
+            headers = {"Content-Type": "application/json", "Authorization": "Bearer " + self.admin, "X-Workstation-Name": self.device if owner == "same" else owner}
+            request = urllib.request.Request(self.server + "/api/cash-sessions/open", data=json.dumps({"opening_balance": 170000}).encode(), headers=headers)
+            with urllib.request.urlopen(request, timeout=35) as response:
+                self.original = json.load(response)
+            self.online_id = str(uuid.uuid4())
+            self.http("server", "/sales", {"client_id": self.online_id, "cash_session_id": self.original["id"], "payment_method": "Espèces", "items": [{"product_id": self.product["id"], "quantity": 1}]}, self.admin)
+        self.command("sync", wait=True)
+        self.command("catalogue", images=False)
+        self.ids, self.receipts = [], []
+
+    def disconnect(self):
+        self.stop("server")
+        self.command("sync", wait=True)
+        self.assertFalse(self.command("state")["online"])
+
+    def sale(self, till):
+        client_id = str(uuid.uuid4())
+        receipt = self.command("sale", payload={"client_id": client_id, "cash_session_id": till, "payment_method": "Espèces", "items": [{"product_id": self.product["id"], "quantity": 1}]}, snapshot={"reference": "ORIGINAL", "total": 100})
+        self.ids.append(client_id)
+        self.receipts.append(receipt)
+        return receipt
+
+    def refused_sale(self, till, code, status=409):
+        before = self.command("state")["pending"]
+        with self.assertRaises(urllib.error.HTTPError) as failure:
+            self.sale(till)
+        self.assertEqual(failure.exception.code, status)
+        body = json.load(failure.exception)
+        self.assertEqual(body["code"], code)
+        self.assertTrue(body["reason"])
+        self.assertEqual(self.command("state")["pending"], before)
+        return body
+
+    def test_admin_same_device_sales_reconnect_replay_and_history(self):
+        self.prepare()
+        self.assertIsNone(self.command("state")["issue"])
+        account = self.command("account")
+        self.assertTrue(self.command("remember", path="/cash-sessions/current", data=self.original, access_token=account["access_token"])["cached"])
+        print("PHASE1_01_ADMIN_SAME_DEVICE online_sale=True warning=None", flush=True)
+        self.disconnect()
+        local = self.command("request", method="GET", path="/cash-sessions/current")
+        self.assertLess(local["id"], 0)
+        self.assertEqual(local["opening_balance"], 170000)
+        print("PHASE1_03_NETWORK_LOSS_AFTER_ONLINE_SALE adopted=True float=170000", flush=True)
+        for _ in range(3):
+            self.sale(self.original["id"])
+        self.assertEqual(len(self.command("state")["pending"]), 4)
+        print("PHASE1_05_CONSECUTIVE_OFFLINE_SALES count=3 durable=True", flush=True)
+        self.start("server")
+        for _ in range(3):
+            state = self.command("sync", wait=True)
+            self.assertEqual(state["pending"], [])
+            self.assertFalse(state["locked"])
+        print("PHASE1_04_OFFLINE_RECONNECT pending=0 same_till=True", flush=True)
+        self.assertEqual(self.command("request", method="GET", path="/cash-sessions/current")["id"], local["id"])
+        self.assertEqual(self.command("request", method="GET", path="/cash-sessions/current")["total_sales"], 400)
+        print("PHASE1_09_REPEATED_RECONNECTS count=3 stable_local_id=True", flush=True)
+        with sqlite3.connect(self.root / "server" / "business.sqlite3") as db:
+            self.assertEqual(db.execute("SELECT id,opening_balance FROM cash_sessions").fetchall(), [(self.original["id"], 170000)])
+            self.assertEqual(db.execute("SELECT COUNT(*),COUNT(DISTINCT client_id),SUM(total) FROM sales").fetchone(), (4, 4, 400))
+            self.assertEqual({row[0] for row in db.execute("SELECT client_id FROM sales")}, {self.online_id, *self.ids})
+            self.assertEqual(db.execute("SELECT quantity FROM products WHERE id=?", (self.product["id"],)).fetchone()[0], 16)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM offline_events WHERE state='applied'").fetchone()[0], 4)
+            for client_id, receipt in zip(self.ids, self.receipts):
+                row = db.execute("SELECT envelope FROM offline_events WHERE id=?", (client_id,)).fetchone()
+                snapshot = json.loads(row[0])["event"]["payload"]["snapshot"]
+                self.assertEqual(snapshot["reference"], receipt["reference"])
+                self.assertEqual(snapshot["total"], receipt["total"])
+        print("PHASE1_10_HISTORY float=170000 server_sales=4 unique_ids=4 receipts_preserved=True duplicates=0", flush=True)
+
+    def test_admin_other_device_never_enqueues_doomed_opening(self):
+        self.prepare(owner="PC-SERVEUR")
+        issue = self.command("state")["issue"]
+        self.assertEqual(issue["code"], "till_other_workstation")
+        self.assertIn("PC-SERVEUR", issue["reason"])
+        self.assertEqual(self.command("state")["pending"], [])
+        print("PHASE1_02_ADMIN_OTHER_DEVICE online_sale=True code=till_other_workstation original=PC-SERVEUR", flush=True)
+        self.disconnect()
+        current = self.command("request", method="GET", path="/cash-sessions/current")
+        self.assertEqual(current["id"], self.original["id"])
+        refusal = self.refused_sale(current["id"], "till_other_workstation")
+        self.assertIn("PC-SERVEUR", refusal["detail"])
+        with self.assertRaises(urllib.error.HTTPError):
+            self.command("request", method="POST", path="/cash-sessions/open", data={"opening_balance": 170000})
+        self.assertEqual(self.command("state")["pending"], [])
+        self.start("server")
+        self.command("sync", wait=True)
+        with sqlite3.connect(self.root / "server" / "business.sqlite3") as db:
+            self.assertEqual(db.execute("SELECT workstation,opening_balance FROM cash_sessions").fetchall(), [("PC-SERVEUR", 170000)])
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM sales").fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM offline_events").fetchone()[0], 0)
+        print("PHASE1_07_OTHER_TILL_OFFLINE clear_refusal=True provisional_events=0 queue=0 original_history_untouched=True", flush=True)
+
+    def test_provisional_opening_then_reconnection(self):
+        self.prepare(provisional=True)
+        self.disconnect()
+        local = self.command("request", method="POST", path="/cash-sessions/open", data={"opening_balance": 170000})
+        self.sale(local["id"])
+        self.start("server")
+        for _ in range(2):
+            self.assertEqual(self.command("sync", wait=True)["pending"], [])
+        with sqlite3.connect(self.root / "server" / "business.sqlite3") as db:
+            self.assertEqual(db.execute("SELECT COUNT(*),opening_balance,workstation FROM cash_sessions").fetchone(), (1, 170000, self.device))
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM sales").fetchone()[0], 1)
+        print("PHASE1_06_PROVISIONAL_OPEN_THEN_RECONNECT sessions=1 sales=1 float=170000 no_reopen=True", flush=True)
+
+    def test_real_revocation_keeps_security_lock_and_originals(self):
+        self.prepare()
+        self.disconnect()
+        self.sale(self.original["id"])
+        with sqlite3.connect(self.root / "server" / "business.sqlite3") as db:
+            db.execute("UPDATE company_settings SET offline_enabled=0")
+        self.start("server")
+        state = self.command("sync", wait=True)
+        self.assertTrue(state["locked"])
+        self.assertEqual(state["issue"]["code"], "offline_authorization_revoked")
+        self.assertEqual(len(state["pending"]), 2)
+        self.refused_sale(self.original["id"], "offline_authorization_revoked", 401)
+        with sqlite3.connect(self.root / "server" / "business.sqlite3") as db:
+            results = [json.loads(row[0]) for row in db.execute("SELECT result FROM offline_events")]
+            self.assertTrue(all(row["code"] == "offline_authorization_revoked" for row in results))
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM sales").fetchone()[0], 1)
+        print("PHASE1_08_REAL_REVOCATION locked=True pending_preserved=2 server_original_sales=1", flush=True)
+
+    def test_existing_reconciliation_conflict_does_not_block_more_sales(self):
+        self.prepare()
+        self.disconnect()
+        self.sale(self.original["id"])
+        self.start("server")
+        self.http("server", "/cash-sessions/close", {"cash_session_id": self.original["id"], "closing_balance": 170100, "note": "Clôture test isolé"}, self.admin)
+        state = self.command("sync", wait=True)
+        self.assertTrue(any(row["code"] == "provisional_till_unreconciled" for row in state["pending"]))
+        self.assertFalse(state["locked"])
+        self.sale(self.original["id"])
+        print("PHASE1_CONFLICT_CONTINUES new_local_sale=True originals_conserved=True", flush=True)
+
+    def test_legacy_ip_same_device_has_signed_attestation(self):
+        self.prepare(owner="127.0.0.1")
+        self.assertIsNone(self.command("state")["issue"])
+        self.disconnect()
+        self.sale(self.original["id"])
+        self.start("server")
+        self.assertEqual(self.command("sync", wait=True)["pending"], [])
+        with sqlite3.connect(self.root / "server" / "business.sqlite3") as db:
+            self.assertEqual(db.execute("SELECT workstation FROM cash_sessions").fetchone()[0], "127.0.0.1")
+        print("PHASE1_LEGACY_IP signed_same_device=True adopted=True replayed=True original_workstation_preserved=True", flush=True)
+
+    def test_existing_journal_never_bypasses_known_foreign_till_refusal(self):
+        self.prepare()
+        self.disconnect()
+        local = self.command("request", method="GET", path="/cash-sessions/current")
+        self.sale(local["id"])
+        with sqlite3.connect(self.root / "server" / "business.sqlite3") as db:
+            db.execute("UPDATE cash_sessions SET workstation='PC-SERVEUR' WHERE id=?", (self.original["id"],))
+        self.start("server")
+        state = self.command("sync", wait=True)
+        self.assertFalse(state["locked"])
+        self.assertEqual(state["issue"]["code"], "till_other_workstation")
+        self.assertEqual(len(state["pending"]), 2)
+        self.refused_sale(local["id"], "till_other_workstation")
+        print("PHASE1_EXISTING_FOREIGN_JOURNAL new_sale_refused=True originals_preserved=True locked=False", flush=True)
+
+    def test_legacy_empty_workstation_is_explicitly_unverified(self):
+        self.prepare()
+        with sqlite3.connect(self.root / "server" / "business.sqlite3") as db:
+            db.execute("UPDATE cash_sessions SET workstation=NULL")
+        self.command("sync", wait=True)
+        self.assertEqual(self.command("state")["issue"]["code"], "till_workstation_unverified")
+        self.disconnect()
+        self.refused_sale(self.original["id"], "till_workstation_unverified")
+        self.assertEqual(self.command("state")["pending"], [])
+        print("PHASE1_LEGACY_EMPTY explicit_unverified=True provisional_events=0", flush=True)
+
+
+class TillOwnershipPolicyTests(unittest.TestCase):
+    def test_exact_device_and_legacy_ip_proof_never_rely_on_user_equality(self):
+        from app.till_ownership import till_access
+
+        db = Mock()
+        db.get.return_value = None
+        device = SimpleNamespace(id="device", workstation_ip="192.168.1.20")
+        session = SimpleNamespace(id=7, workstation="device")
+        self.assertTrue(till_access(db, session, device)["allowed"])
+        session.workstation = "other-device"
+        self.assertEqual(till_access(db, session, device)["code"], "till_other_workstation")
+        self.assertIsNone(till_access(db, None, device))
+        session.workstation = "192.168.1.20"
+        db.query.return_value.filter_by.return_value.count.return_value = 1
+        device.workstation_ip = ""
+        self.assertFalse(till_access(db, session, device)["allowed"])
+        device.workstation_ip = "192.168.1.21"
+        self.assertFalse(till_access(db, session, device)["allowed"])
+        device.workstation_ip = "192.168.1.20"
+        self.assertTrue(till_access(db, session, device)["allowed"])
+        db.query.return_value.filter_by.return_value.count.return_value = 2
+        ambiguous = till_access(db, session, device)
+        self.assertFalse(ambiguous["allowed"])
+        self.assertEqual(ambiguous["code"], "till_workstation_unverified")
+        session.workstation = None
+        self.assertFalse(till_access(db, session, device)["allowed"])
+        print("PHASE1_POLICY empty_or_ambiguous_refused=True same_uuid_allowed=True legacy_requires_registered_ip=True", flush=True)
+
+    def test_registered_original_workstation_name_is_used_without_changing_identity(self):
+        from app.till_ownership import till_access
+
+        db = Mock()
+        db.get.return_value = SimpleNamespace(workstation_ip="192.168.1.2")
+        db.query.return_value.filter_by.return_value.first.return_value = SimpleNamespace(name="PC principal", hostname="SERVEUR")
+        session = SimpleNamespace(id=7, workstation=str(uuid.uuid4()))
+        access = till_access(db, session, SimpleNamespace(id="another-device"))
+        self.assertEqual(access["workstation"], session.workstation)
+        self.assertFalse(access["allowed"])
+        self.assertIn("PC principal", access["reason"])

@@ -16,6 +16,8 @@ from ..models import CompanySettings, OfflineCatalogue, OfflineDevice, OfflineEv
 from ..offline_auth import current_account, read_grant, signing_key
 from ..offline_crypto import canonical, digest, fingerprint, public_key, verify
 from ..offline_ingest import ingest, retry_event
+from ..offline_refusals import error_refusal, refusal
+from ..till_ownership import till_access
 from ..permissions import allowed_keys, has_permission
 from ..product_codes import catalogue_code_index
 from ..schemas import UserOut, CustomerOut
@@ -90,20 +92,24 @@ def status(payload: SignedProbe, db: Session = Depends(get_db)):
     except Exception:
         raise HTTPException(403, "Signature du poste invalide")
     if payload.counter <= device.auth_counter:
-        raise HTTPException(409, "Sonde déjà utilisée")
+        raise HTTPException(409, refusal("security_refusal", "Sonde déjà utilisée"))
     device.auth_counter = payload.counter
     device.last_seen = datetime.now(timezone.utc)
     db.commit()
     claims = read_grant(db, payload.grant)
     if claims["device_id"] != device.id:
         raise HTTPException(403, "Autorisation d'un autre poste")
-    user, rights = current_account(db, claims)
+    try:
+        user, rights = current_account(db, claims)
+    except HTTPException as error:
+        raise HTTPException(error.status_code, error_refusal(error)) from None
     session = cash.lock_current_session(db, user)
     current = cash._detail(db, session, user).model_dump(mode="json") if session else None
     mappings = db.query(OfflineSession).filter_by(device_id=device.id, user_id=user.id).all()
     covered = [row.id for row in db.query(OfflineEvent).filter_by(device_id=device.id, user_id=user.id, state="applied").all()]
     result = {"access_token": create_access_token(user), "user": UserOut.model_validate(user).model_dump(mode="json"),
               "rights": rights, "server_time": time.time(), "cash_session": current,
+              "till_access": till_access(db, session, device),
               "covered_event_ids": covered, "sessions": [{"id": row.id, "cash_session_id": row.cash_session_id, "status": row.status} for row in mappings]}
     result["proof"] = jwt.encode({"iss": licensing.installation_uid(), "aud": "easygest-offline-status", "counter": payload.counter,
         "hash": digest(result), "iat": int(time.time()), "exp": int(time.time()) + 60}, signing_key(), algorithm="RS256")

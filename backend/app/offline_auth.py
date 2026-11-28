@@ -15,6 +15,7 @@ from .paths import data_dir
 from .permissions import allowed_keys
 from .schemas import UserOut
 from . import licensing
+from .offline_refusals import OfflineRefusal
 
 AUDIENCE = "easygest-offline-poste"
 TOKEN_TYPE = "easygest-offline-grant+jwt"
@@ -80,20 +81,20 @@ def current_account(db, claims, *, occurred_at=None):
     device = db.get(OfflineDevice, claims["device_id"])
     settings = db.query(CompanySettings).first()
     if device is None or not device.active or fingerprint(device.public_key) != claims["cnf"]:
-        raise HTTPException(403, "Poste hors ligne révoqué")
+        raise OfflineRefusal(403, "workstation_not_authorized", "Poste hors ligne révoqué")
     workstation = db.query(Workstation).filter_by(ip=device.workstation_ip).first() if device.workstation_ip else None
     if workstation and workstation.status == "blocked":
-        raise HTTPException(403, "Poste réseau désactivé")
+        raise OfflineRefusal(403, "workstation_not_authorized", "Poste réseau désactivé")
     if licensing.effective(db).blocked:
         raise HTTPException(403, "Licence inactive : opérations conservées pour validation")
     if not user or not user.is_active or claims["pwv"] != password_version(user):
-        raise HTTPException(403, "Compte désactivé ou authentification révoquée")
+        raise OfflineRefusal(403, "offline_authorization_revoked", "Compte désactivé ou authentification révoquée")
     checked_at = time.time() if occurred_at is None else float(occurred_at)
     if occurred_at is not None and (not math.isfinite(checked_at) or not claims["auth_at"] <= checked_at <= claims["exp"] or checked_at > time.time() + 120):
         raise HTTPException(403, "Opération datée hors de son autorisation signée")
     if settings and (not settings.offline_enabled or checked_at > claims["auth_at"] + settings.offline_authorization_hours * 3600):
-        raise HTTPException(403, "Autorisation hors ligne désactivée ou réduite")
+        raise OfflineRefusal(403, "offline_authorization_revoked", "Autorisation hors ligne désactivée ou réduite")
     rights = allowed_keys(db, user)
     if not {"caisse", "vente_nouvelle"}.issubset(rights) or not all(has_feature(db, code) for code in ("ventes", "versements")):
-        raise HTTPException(403, "Droits de vente ou licence retirés")
+        raise OfflineRefusal(403, "offline_authorization_revoked", "Droits de vente ou licence retirés")
     return user, rights

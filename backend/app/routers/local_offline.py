@@ -5,6 +5,7 @@ import sys
 import threading
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, ValidationError
 
 from ..offline_broker import BrokerError, OfflineBroker
@@ -91,7 +92,7 @@ def command(payload: Command, request: Request, x_easygest_offline: str = Header
     try:
         return getattr(broker(), payload.action)(**payload.params)
     except BrokerError as error:
-        raise HTTPException(error.status, error.message) from None
+        return JSONResponse(status_code=error.status, content={"detail": error.message, "code": error.code, "message": error.message, "reason": error.reason})
     except (ValueError, TypeError, KeyError, ValidationError):
         raise HTTPException(422, "Opération locale invalide ; aucune vente validée sans écriture durable") from None
     except OSError:
