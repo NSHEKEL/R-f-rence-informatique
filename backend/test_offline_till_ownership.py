@@ -161,10 +161,12 @@ class OfflineTillOwnershipTests(unittest.TestCase):
         self.disconnect()
         self.sale(self.original["id"])
         self.start("server")
-        self.http("server", "/cash-sessions/close", {"cash_session_id": self.original["id"], "closing_balance": 170100, "note": "Clôture test isolé"}, self.admin)
+        with sqlite3.connect(self.root / "server" / "business.sqlite3") as db:
+            db.execute("UPDATE products SET quantity=0 WHERE id=?", (self.product["id"],))
         state = self.command("sync", wait=True)
-        self.assertTrue(any(row["code"] == "provisional_till_unreconciled" for row in state["pending"]))
+        self.assertTrue(any(row["code"] == "sync_conflict" for row in state["pending"]))
         self.assertFalse(state["locked"])
+        self.assertTrue(state["journal_session"])
         self.sale(self.original["id"])
         print("PHASE1_CONFLICT_CONTINUES new_local_sale=True originals_conserved=True", flush=True)
 
@@ -210,6 +212,50 @@ class OfflineTillOwnershipTests(unittest.TestCase):
         self.assertEqual(len(state["pending"]), 2)
         self.refused_sale(local["id"], "till_other_workstation")
         print("PHASE1_EXISTING_FOREIGN_JOURNAL new_sale_refused=True originals_preserved=True locked=False", flush=True)
+
+    def test_server_reopened_on_other_workstation_takes_precedence_over_old_journal(self):
+        self.prepare()
+        self.disconnect()
+        local = self.command("request", method="GET", path="/cash-sessions/current")
+        self.sale(local["id"])
+        pending = {row["id"] for row in self.command("state")["pending"]}
+        self.start("server")
+        self.http("server", "/cash-sessions/close", {"cash_session_id": self.original["id"], "closing_balance": 170100}, self.admin)
+        request = urllib.request.Request(self.server + "/api/cash-sessions/open", data=json.dumps({"opening_balance": 190000}).encode(), headers={"Content-Type": "application/json", "Authorization": "Bearer " + self.admin, "X-Workstation-Name": "PC-AUTRE"})
+        with urllib.request.urlopen(request, timeout=35) as response:
+            replacement = json.load(response)
+        for _ in range(2):
+            state = self.command("sync", wait=True)
+            self.assertTrue(state["online"])
+            self.assertFalse(state["journal_session"], "An old journal must not hijack the confirmed current server till")
+            self.assertEqual({row["id"] for row in state["pending"]}, pending)
+            self.assertEqual(self.command("request", method="GET", path="/cash-sessions/current")["id"], replacement["id"])
+        self.http("server", "/sales", {"client_id": str(uuid.uuid4()), "cash_session_id": replacement["id"], "payment_method": "Espèces", "items": [{"product_id": self.product["id"], "quantity": 1}]}, self.admin)
+        self.stop("poste")
+        self.start("poste")
+        self.command("resume")
+        self.assertFalse(self.command("state")["journal_session"])
+        self.disconnect()
+        self.refused_sale(replacement["id"], "till_other_workstation")
+        with sqlite3.connect(self.root / "server" / "business.sqlite3") as db:
+            snapshot = json.loads(db.execute("SELECT envelope FROM offline_events WHERE id=?", (self.ids[0],)).fetchone()[0])["event"]["payload"]["snapshot"]
+            self.assertEqual(snapshot, self.receipts[0])
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM sales WHERE cash_session_id=?", (replacement["id"],)).fetchone()[0], 1)
+        print("REVIEW_SERVER_PRECEDENCE online_checkout=True repeated_refresh=True cold_restart=True pending_originals=2 offline_refused=True", flush=True)
+
+    def test_confirmed_closed_server_till_does_not_resurrect_local_current(self):
+        self.prepare()
+        self.disconnect()
+        self.sale(self.original["id"])
+        self.start("server")
+        self.http("server", "/cash-sessions/close", {"cash_session_id": self.original["id"], "closing_balance": 170100}, self.admin)
+        state = self.command("sync", wait=True)
+        self.assertFalse(state["journal_session"])
+        self.assertEqual(len(state["pending"]), 2)
+        self.assertIsNone(self.command("request", method="GET", path="/cash-sessions/current"))
+        self.disconnect()
+        self.assertIsNone(self.command("request", method="GET", path="/cash-sessions/current"))
+        print("REVIEW_SERVER_CLOSED current=None old_events_preserved=2 no_resurrection=True", flush=True)
 
     def test_legacy_empty_workstation_is_explicitly_unverified(self):
         self.prepare()

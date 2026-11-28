@@ -447,9 +447,11 @@ class OfflineBroker:
 
     def _local_session(self, db, claims, adopt=False):
         session = self.store.get(db, self._session_key())
-        if session and not session.get("closed_at"):
+        if session and not session.get("closed_at") and not session.get("superseded"):
             return session
         if adopt:
+            if session and session.get("superseded") and self.online:
+                return None
             source = self.store.get(db, "cache:" + self._session_key() + ":/cash-sessions/current")
             previous = session.get("server_session_id", session.get("baseline", {}).get("id")) if session else None
             if source and not source.get("closed_at") and source["id"] != previous:
@@ -621,7 +623,8 @@ class OfflineBroker:
                 if path == "/permissions/me":
                     return {"allowed": sorted(rights), "role": claims["user"]["role"]}
                 if path in {"/cash-sessions/current", "/cash-sessions/today"}:
-                    if session is None and self._till_issue(db):
+                    local = self.store.get(db, self._session_key())
+                    if session is None and (self._till_issue(db) or (local and local.get("superseded"))):
                         return self.store.get(db, "cache:" + self._session_key() + ":/cash-sessions/current")
                     today = session or self.store.get(db, self._session_key())
                     if path.endswith("current") and today and today.get("closed_at"):
@@ -740,7 +743,7 @@ class OfflineBroker:
             issue = (self._till_issue(db) if current else None) or self.refusal
         return {"online": self.online, "locked": current is None, "checking": self.checking,
                 "issue": issue,
-                "pending": entries, "to_review": to_review, "last_synced": self.last_synced, "journal_session": bool(local and (not local.get("closed_at") or not close or close["state"] != "applied"))}
+                "pending": entries, "to_review": to_review, "last_synced": self.last_synced, "journal_session": bool(local and not local.get("superseded") and (not local.get("closed_at") or not close or close["state"] != "applied"))}
 
     def sync(self, wait=False):
         if not self.sync_lock.acquire(blocking=wait):
@@ -790,7 +793,13 @@ class OfflineBroker:
                             self.store.put(db, "till-access:" + self._session_key(), status.get("till_access") or {})
                             local = self.store.get(db, self._session_key())
                             mapping = next((row for row in status["sessions"] if local and row["id"] == local["uuid"]), None)
-                            if local and mapping and status["cash_session"] and status["cash_session"]["id"] == mapping["cash_session_id"]:
+                            server_id = ((mapping or {}).get("cash_session_id") or local.get("server_session_id") or (local.get("baseline") or {}).get("id")) if local else None
+                            replaced = server_id is not None and (not status["cash_session"] or status["cash_session"]["id"] != server_id)
+                            if local and not local.get("superseded") and (replaced or self._till_issue(db)):
+                                local["superseded"] = True
+                                self.store.put(db, "session-archive:" + self._session_key() + ":" + local["uuid"], local)
+                                self.store.put(db, self._session_key(), local)
+                            elif local and not local.get("superseded") and mapping and status["cash_session"] and status["cash_session"]["id"] == mapping["cash_session_id"]:
                                 local.update(baseline=status["cash_session"], covered_event_ids=status["covered_event_ids"], server_session_id=mapping["cash_session_id"])
                                 self.store.put(db, self._session_key(), local)
                         self.online = True
