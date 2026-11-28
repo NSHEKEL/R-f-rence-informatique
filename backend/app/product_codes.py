@@ -1,5 +1,7 @@
+import json
+
 from fastapi import HTTPException
-from sqlalchemy import func, update
+from sqlalchemy import func, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
@@ -25,53 +27,52 @@ def scan_value(code):
     return code.strip().lower()
 
 
-def catalogue_code_index(db, product_ids):
-    index = {}
-    for row in db.query(Product.id, func.lower(Product.barcode), func.lower(Product.sku), func.lower(Product.qr_code)).order_by(Product.id):
-        for value in row[1:]:
-            if value:
-                index.setdefault(value, {"product_id": row.id, "packaging_id": None, "scanned_label": None})
-    aliases = {}
-    for row in db.query(ProductBarcode.product_id, func.lower(ProductBarcode.code), ProductBarcode.label).filter(ProductBarcode.active.is_(True)).order_by(ProductBarcode.id):
-        aliases.setdefault(row[1], {"product_id": row.product_id, "packaging_id": None, "scanned_label": row.label})
-    index.update(aliases)
-    packs = {}
-    for row in db.query(ProductPackaging.product_id, func.lower(ProductPackaging.barcode), ProductPackaging.id).filter(ProductPackaging.active.is_(True)).order_by(ProductPackaging.id):
-        if row[1]:
-            packs.setdefault(row[1], {"product_id": row.product_id, "packaging_id": row.id, "scanned_label": aliases.get(row[1], {}).get("scanned_label")})
-    index.update(packs)
+def _catalogue_index(rows, stored_key):
+    index, aliases, packs = {}, {}, {}
+    for row in sorted(rows, key=lambda row: row["id"]):
+        for field in ("barcode", "sku", "qr_code"):
+            key = stored_key(row.get(field))
+            if key:
+                index.setdefault(key, {"product_id": row["id"], "packaging_id": None, "scanned_label": None})
+    for row in rows:
+        for alias in row.get("barcodes", []):
+            if alias.get("active", True):
+                aliases.setdefault(stored_key(alias["code"]), []).append((alias.get("id", 0), row["id"], alias.get("label")))
+        for pack in row.get("packagings", []):
+            if pack.get("active", True) and pack.get("barcode"):
+                packs.setdefault(stored_key(pack["barcode"]), []).append((pack["id"], row["id"]))
+    for key, candidates in aliases.items():
+        _, product_id, label = min(candidates)
+        index[key] = {"product_id": product_id, "packaging_id": None, "scanned_label": label}
+    for key, candidates in packs.items():
+        packaging_id, product_id = min(candidates)
+        index[key] = {"product_id": product_id, "packaging_id": packaging_id, "scanned_label": index.get(key, {}).get("scanned_label") if key in aliases else None}
+    product_ids = {row["id"] for row in rows if row.get("active", True)}
     return {key: value for key, value in index.items() if value["product_id"] in product_ids}
+
+
+def catalogue_code_index(db, rows):
+    codes = {row.get(field) for row in rows for field in ("barcode", "sku", "qr_code")}
+    codes.update(alias["code"] for row in rows for alias in row.get("barcodes", []) if alias.get("active", True))
+    codes.update(pack["barcode"] for row in rows for pack in row.get("packagings", []) if pack.get("active", True) and pack.get("barcode"))
+    codes.difference_update((None, ""))
+    if not codes:
+        return {}
+    source = "json_each(:codes)" if db.bind.dialect.name == "sqlite" else "jsonb_array_elements_text(CAST(:codes AS jsonb)) AS codes(value)"
+    normalized = dict(db.execute(text(f"SELECT value, lower(value) FROM {source}"), {"codes": json.dumps(sorted(codes), ensure_ascii=False)}).all())
+    return _catalogue_index(rows, lambda raw: normalized.get(raw or "", ""))
 
 
 def catalogue_scanned_product(rows, code, index=None):
     value = scan_value(code)
     if index is None:
-        index, aliases, packs = {}, {}, {}
-
         def stored_key(raw):
             raw = raw or ""
             if not value.isascii() or (not raw.isascii() and raw.lower() == value):
                 raise ValueError("Actualisez le catalogue pour vérifier ce code avec le serveur")
             return raw.translate(str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz"))
 
-        for row in sorted(rows, key=lambda row: row["id"]):
-            for field in ("barcode", "sku", "qr_code"):
-                key = stored_key(row.get(field))
-                if key:
-                    index.setdefault(key, {"product_id": row["id"], "packaging_id": None, "scanned_label": None})
-        for row in rows:
-            for alias in row.get("barcodes", []):
-                if alias.get("active", True):
-                    aliases.setdefault(stored_key(alias["code"]), []).append((alias.get("id", 0), row["id"], alias.get("label")))
-            for pack in row.get("packagings", []):
-                if pack.get("active", True) and pack.get("barcode"):
-                    packs.setdefault(stored_key(pack["barcode"]), []).append((pack["id"], row["id"]))
-        for key, candidates in aliases.items():
-            _, product_id, label = min(candidates)
-            index[key] = {"product_id": product_id, "packaging_id": None, "scanned_label": label}
-        for key, candidates in packs.items():
-            packaging_id, product_id = min(candidates)
-            index[key] = {"product_id": product_id, "packaging_id": packaging_id, "scanned_label": index.get(key, {}).get("scanned_label") if key in aliases else None}
+        index = _catalogue_index(rows, stored_key)
     match = index.get(value)
     product = next((row for row in rows if match and row["id"] == match["product_id"] and row.get("active", True)), None)
     return {**product, "scanned_code": code.strip(), "scanned_label": match["scanned_label"], "packaging_id": match["packaging_id"]} if product else None

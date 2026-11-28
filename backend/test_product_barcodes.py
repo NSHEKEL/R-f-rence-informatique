@@ -1,12 +1,15 @@
 import unittest
+from unittest.mock import patch
 from urllib.parse import quote
 
 from fastapi import HTTPException
 
 import test_wholesale as wholesale
 from app import stock
-from app.models import Product, ProductBarcode
+from app.models import Product, ProductBarcode, ProductPackaging
+from app.offline_crypto import private_key
 from app.product_codes import catalogue_code_index, catalogue_scanned_product, scanned_product
+from app.routers import offline
 from app.routers.products import _product_out
 
 
@@ -27,7 +30,7 @@ class ProductBarcodeTests(unittest.TestCase):
         with self.sessions() as db:
             products = db.query(Product).all()
             rows = [_product_out(row, True).model_dump(mode="json", exclude_none=True) for row in products]
-            index = catalogue_code_index(db, {row.id for row in products})
+            index = catalogue_code_index(db, rows)
             for code in ("PADDED", " PADDED ", "ÉTÉ", "été", "var/îante", "VAR/ÎANTE", "ÑPACK", "ñpack", "UNKNOWN"):
                 offline = catalogue_scanned_product(rows, code, index)
                 try:
@@ -47,6 +50,45 @@ class ProductBarcodeTests(unittest.TestCase):
         lookup = self.call("/api/products/by-code/" + quote("VAR/ÎANTE", safe=""))
         self.assertEqual(lookup["id"], self.product.id)
         print("OFFLINE_SCAN_IDENTITY_OK padded_sku=True sqlite_accented_codes=True slash_alias=True same_product_id=True")
+
+    def test_signed_catalogue_index_uses_the_serialized_packaging_snapshot(self):
+        product = self.update(packagings=[{"name": "Carton", "factor": 6, "barcode": "CARTON-OLD", "price_detail": 500}])
+        packaging_id = product["packagings"][0]["id"]
+
+        def change_barcode_after_serialization(db, snapshot):
+            with self.sessions() as writer:
+                writer.query(ProductPackaging).filter_by(id=packaging_id).update({"barcode": "CARTON-NEW"})
+                writer.commit()
+            return catalogue_code_index(db, snapshot)
+
+        with self.sessions() as db, patch.object(offline.licensing, "has_feature", return_value=True), patch.object(offline, "signing_key", return_value=private_key()), patch.object(offline, "catalogue_code_index", side_effect=change_barcode_after_serialization):
+            body = offline.catalogue(db=db, user=self.user)["payload"]
+        cached = next(row for row in body["products"] if row["id"] == self.product.id)
+        self.assertEqual(cached["packagings"][0]["barcode"], "CARTON-OLD")
+        wrong = catalogue_scanned_product(body["products"], "CARTON-NEW", body["scan_index"])
+        print("CATALOGUE_RACE_PROBE snapshot=CARTON-OLD new_code_resolved=" + str(wrong is not None))
+        self.assertIsNone(wrong, "Index from a newer database version must not resolve a carton absent from the signed rows")
+        matched = catalogue_scanned_product(body["products"], "CARTON-OLD", body["scan_index"])
+        self.assertEqual(matched["packaging_id"], packaging_id)
+        self.assertEqual((matched["packagings"][0]["factor"], matched["packagings"][0]["price_detail"]), (6, 500))
+        with self.sessions() as db:
+            self.assertEqual(db.get(ProductPackaging, packaging_id).barcode, "CARTON-NEW")
+        print("CATALOGUE_SNAPSHOT_RACE_OK concurrent_update=True old_carton_factor=6 old_carton_price=500 new_code_not_mispriced=True")
+
+    def test_snapshot_index_empty_and_inactive_owner_collisions_match_server(self):
+        with self.sessions() as db:
+            self.assertEqual(catalogue_code_index(db, []), {})
+            first = Product(name="Ancien", sku="Shadowed", active=False)
+            db.add(first)
+            db.flush()
+            db.add(Product(name="Actif", sku="SHADOWED"))
+            db.commit()
+            rows = [_product_out(row, True).model_dump(mode="json", exclude_none=True) for row in db.query(Product).all()]
+            index = catalogue_code_index(db, rows)
+            self.assertIsNone(catalogue_scanned_product(rows, "SHADOWED", index))
+            with self.assertRaises(HTTPException) as error:
+                scanned_product(db, "SHADOWED")
+            self.assertEqual(error.exception.status_code, 404)
 
     def test_variant_lookup_stock_snapshots_and_deactivation(self):
         product = self.update(barcodes=[{"code": "NOVA-RED", "label": "NOVA Rouge"}, {"code": "NOVA-BLUE", "label": "NOVA Bleu"}])

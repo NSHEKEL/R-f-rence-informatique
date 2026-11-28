@@ -118,17 +118,18 @@ def catalogue(images: bool = False, device_id: str = "", db: Session = Depends(g
         raise HTTPException(403, "Catalogue hors ligne non autorisé")
     config = settings.get_pos_display(db=db, _=user)
     include_images = bool(images and config.images and config.mode.startswith("image+"))
-    query = db.query(Product).options(*products._catalogue_loading()).filter(Product.active.is_(True)).order_by(Product.name)
+    query = db.query(Product).options(*products._catalogue_loading()).order_by(Product.name)
     all_products = query.all()
-    rows = [products._product_out(row, products._stock_allowed(db, user), include_images).model_dump(mode="json", exclude_none=True) for row in all_products]
+    snapshots = [products._product_out(row, products._stock_allowed(db, user), include_images).model_dump(mode="json", exclude_none=True) for row in all_products]
+    rows = [row for row in snapshots if row["active"]]
     covered = [row.id for row in db.query(OfflineEvent).filter_by(device_id=device_id, user_id=user.id, state="applied").all()] if device_id else []
     body = {"user_id": user.id, "products": rows, "company": settings.get_company(db=db, _=user).model_dump(mode="json"), "display": config.model_dump(mode="json"), "covered_event_ids": covered}
-    body["scan_index"] = catalogue_code_index(db, {row.id for row in all_products})
+    body["scan_index"] = catalogue_code_index(db, snapshots)
     company = db.query(CompanySettings).first()
     body["printing"] = printing.read_config(company).model_dump(mode="json")
     body["categories"] = list({row["category"]["id"]: row["category"] for row in rows if row.get("category")}.values())
     body["customers"] = [CustomerOut.model_validate(row).model_dump(mode="json") for row in customers.list_customers(db=db, _=user)] if has_permission(db, user, "clients") else []
-    body["visible_online_ids"] = [row.id for row in all_products if row.quantity > 0 or (company and company.allow_negative_stock_sale)]
+    body["visible_online_ids"] = [row.id for row in all_products if row.active and (row.quantity > 0 or (company and company.allow_negative_stock_sale))]
     price_fields = {"id", "name", "base_unit", "packaging_unit", "units_per_packaging", "sale_price", "wholesale_price",
                     "semi_wholesale_price", "packaging_sale_price", "wholesale_packaging_price", "semi_packaging_price",
                     "wholesale_min_qty", "semi_wholesale_min_qty", "packagings"}
