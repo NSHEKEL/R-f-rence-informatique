@@ -3,8 +3,8 @@ from contextlib import nullcontext
 from datetime import datetime, timezone
 from unittest.mock import Mock
 
-from app.offline_broker import OfflineBroker
-from app.schemas import CashSessionDetail
+from app.offline_broker import BrokerError, OfflineBroker
+from app.schemas import CashSessionDetail, CashSessionZ
 
 
 class OfflineTillViewTests(unittest.TestCase):
@@ -84,6 +84,31 @@ class OfflineTillViewTests(unittest.TestCase):
         self.assertIsNotNone(self.today())
         self.broker.store.clock.return_value += 86400
         self.assertIsNone(self.today())
+
+    def test_closed_journal_without_server_z_is_explicitly_unavailable(self):
+        with self.assertRaises(BrokerError) as missing:
+            self.broker.request("GET", "/cash-sessions/-17/z")
+        self.assertEqual(missing.exception.status, 503)
+        self.assertIn("État Z", missing.exception.message)
+        self.assertIsNotNone(self.today())
+        self.broker.store.append.assert_not_called()
+
+    def test_cached_mapped_z_has_server_shape_and_identity(self):
+        path = "cache:" + self.key + ":/cash-sessions/7/z"
+        self.values[path] = CashSessionZ(session_id=7, closed_at=self.session["closed_at"], opening_balance=170000, expected_cash=170200, deposits=[{"id": 1, "bank": "BANQUE", "amount": 500, "status": "validated"}]).model_dump(mode="json")
+        for session_id in (-17, 7):
+            report = self.broker.request("GET", f"/cash-sessions/{session_id}/z")
+            self.assertEqual(CashSessionZ.model_validate(report).session_id, 7)
+            self.assertEqual(report["deposits"][0]["amount"], 500)
+        for bad in ({"id": -17, "expected_cash": 170200}, {"session_id": 999, "deposits": []}, {"session_id": 7, "closed_at": None}):
+            self.values[path] = bad
+            with self.assertRaises(BrokerError) as invalid:
+                self.broker.request("GET", "/cash-sessions/-17/z")
+            self.assertEqual(invalid.exception.status, 503)
+        self.rights.remove("caisse_z")
+        with self.assertRaises(BrokerError) as forbidden:
+            self.broker.request("GET", "/cash-sessions/-17/z")
+        self.assertEqual(forbidden.exception.status, 403)
 
 
 if __name__ == "__main__":

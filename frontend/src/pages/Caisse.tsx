@@ -170,6 +170,8 @@ export default function Caisse() {
     } catch (err) {
       if (axios.isAxiosError(err)) {
         setError(apiErrorMessage(err.response?.data?.detail, "État Z indisponible"));
+      } else {
+        setError(err instanceof Error ? `État Z indisponible : ${err.message}` : "État Z indisponible");
       }
     }
   }

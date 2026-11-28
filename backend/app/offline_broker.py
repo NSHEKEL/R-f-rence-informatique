@@ -22,7 +22,7 @@ from .offline_store import OfflineStore
 from .offline_refusals import refusal
 from .payment_totals import group_payments, physical_expected
 from .product_codes import catalogue_scanned_product
-from .schemas import CashMovementCreate, CashSessionClose, CashSessionDetail, CashSessionOpen, CashSessionOut, ExpenseCreate, ProductPackagingInput, SaleCreate
+from .schemas import CashMovementCreate, CashSessionClose, CashSessionDetail, CashSessionOpen, CashSessionOut, CashSessionZ, ExpenseCreate, ProductPackagingInput, SaleCreate
 from .units import base_quantity, cached_packaging, quote_line
 
 
@@ -596,6 +596,15 @@ class OfflineBroker:
             result["movements"] = movements if "soldes_consulter" in rights else [{**row, "amount": None} for row in movements]
         return result
 
+    def _z_report(self, cached, session_ids, *, closed=False):
+        try:
+            report = CashSessionZ.model_validate(cached)
+            if report.session_id not in session_ids or (closed and report.closed_at is None):
+                raise ValueError
+            return report.model_dump(mode="json")
+        except (ValueError, TypeError):
+            raise BrokerError(503, "État Z indisponible hors ligne : reconnectez ce poste pour charger le rapport serveur de cette caisse") from None
+
     def _cash_resource(self, db, path, claims, rights):
         parts = path.strip("/").split("/")
         try:
@@ -613,8 +622,15 @@ class OfflineBroker:
                 continue
             candidate = local if session_id is None else self.store.get(db, "session-archive:" + key + ":" + session_id)
             if candidate and requested in (candidate["id"], candidate.get("server_session_id"), (candidate.get("baseline") or {}).get("id")):
-                detail = self._detail(db, candidate, claims, rights, include_movements=parts[2] == "movements")
-                return detail["movements"] if parts[2] == "movements" else detail
+                if parts[2] == "movements":
+                    return self._detail(db, candidate, claims, rights, include_movements=True)["movements"]
+                aliases = [candidate.get("server_session_id"), (candidate.get("baseline") or {}).get("id"), requested]
+                for alias in dict.fromkeys(aliases):
+                    if alias is not None:
+                        cached = self.store.get(db, "cache:" + key + f":/cash-sessions/{alias}/z")
+                        if cached is not None:
+                            return self._z_report(cached, aliases, closed=bool(candidate.get("closed_at")))
+                return self._z_report(None, aliases, closed=bool(candidate.get("closed_at")))
         cached = self.store.get(db, "cache:" + key + ":" + path)
         if cached is None:
             raise BrokerError(503, "Les données de cette caisse ne sont pas encore disponibles sur ce poste")
@@ -624,7 +640,7 @@ class OfflineBroker:
                 raise BrokerError(403, "Consultation de la caisse d'un autre caissier non autorisée")
         if parts[2] == "movements" and "soldes_consulter" not in rights:
             return [{**row, "amount": None} for row in cached]
-        return cached
+        return self._z_report(cached, [requested]) if parts[2] == "z" else cached
 
     def request(self, method, path, data=None):
         method = method.upper()
