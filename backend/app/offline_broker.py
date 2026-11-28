@@ -49,6 +49,53 @@ class OfflineBroker:
         self.sync_lock = threading.Lock()
         self.last_synced = None
         self.refusal = None
+        self.network_lock = threading.Lock()
+        self.network_generation = 0
+        self.network_server = None
+        self.network_token = None
+        self.network_failures = 0
+        self.network_failure_at = None
+        self.server_reachable = False
+        self.network_last_contact = None
+        self.network_revoked = False
+
+    def _network_reset(self, server):
+        with self.network_lock:
+            self.network_generation += 1
+            if self.network_server != server:
+                self.online = False
+                self.server_reachable = False
+                self.network_last_contact = None
+            self.network_server = server
+            self.network_token = None
+            self.network_revoked = False
+            self.network_failures = 0
+            self.network_failure_at = None
+            return self.network_generation
+
+    def _network_result(self, server, generation, outcome):
+        with self.network_lock:
+            if generation != self.network_generation or server != self.network_server:
+                return
+            if outcome == "unreachable":
+                self.server_reachable = False
+                now = time.monotonic()
+                if self.network_failure_at is None or now - self.network_failure_at >= 5:
+                    self.network_failures += 1
+                    self.network_failure_at = now
+                if self.network_failures >= 3:
+                    self.online = False
+            else:
+                self.server_reachable = True
+                self.network_failures = 0
+                self.network_failure_at = None
+                if outcome == "authenticated":
+                    self.online = True
+                    self.network_last_contact = datetime.now(timezone.utc).isoformat()
+                elif outcome == "refused":
+                    self.online = False
+                    self.network_token = None
+                    self.network_revoked = True
 
     def _url(self, server):
         parsed = urllib.parse.urlsplit(server)
@@ -127,6 +174,7 @@ class OfflineBroker:
         self.refusal = None
         server = self._url(server)
         email = email.strip().lower()
+        generation = self._network_reset(server)
         nonce = secrets.token_urlsafe(32)
         with self.store.connection() as db:
             device = self.store.get(db, "device")
@@ -138,9 +186,10 @@ class OfflineBroker:
         except BrokerError as error:
             self._deny(server, email, error.message) if error.status in {401, 403} else None
             raise
-        self.online = True
         me = self._remote(server, "/auth/me", token=response["access_token"])
         rights = self._remote(server, "/permissions/me", token=response["access_token"])["allowed"]
+        self._network_result(server, generation, "authenticated")
+        self.network_token = response["access_token"]
         if not response.get("offline_grant"):
             self.identity = None
             return {"access_token": response["access_token"], "user": me, "rights": rights, "offline_ready": False,
@@ -183,6 +232,7 @@ class OfflineBroker:
             servers = self.store.get(db, "servers", [])
             self.store.put(db, "servers", list(dict.fromkeys([*servers, server])))
         self.identity = {"server": server, "key": key, "scope": claims["iss"], "user_id": int(claims["sub"])}
+        self.network_token = None
         self.refusal = None
         self._delegation(server, auth)
         self.sync(wait=True)
@@ -223,7 +273,6 @@ class OfflineBroker:
         self.identity = None
 
     def _unlock(self, server, email, password):
-        self.online = False
         error = None
         with self.store.connection() as db:
             pinned = self.store.get(db, "server:" + server)
@@ -261,6 +310,7 @@ class OfflineBroker:
             return None
         self.online = False
         self.identity = candidate
+        self._network_reset(candidate["server"])
         self.checking = True
         try:
             self.sync(wait=True)
@@ -272,6 +322,7 @@ class OfflineBroker:
         return self.account()
 
     def logout(self):
+        self._network_reset(self.network_server)
         with self.store.connection() as db:
             previous = self.store.get(db, "last-login")
             if previous:
@@ -399,6 +450,7 @@ class OfflineBroker:
         return {"cached": True}
 
     def catalogue(self, images=False, cached_only=False):
+        from_cache = not self.online
         with self.store.connection() as db:
             auth, claims, rights = self._auth(db, "vente_nouvelle")
             selected = dict(self.identity)
@@ -421,7 +473,7 @@ class OfflineBroker:
                     self.store.put(db, key, cached)
                     self.store.put(db, "active-catalogue:" + self._session_key(), key)
             except ConnectionError:
-                self.online = False
+                from_cache = True
         if cached is None:
             raise BrokerError(409, "Aucun catalogue local : connectez ce poste une première fois au serveur")
         rows = copy.deepcopy(cached["payload"]["products"])
@@ -440,10 +492,10 @@ class OfflineBroker:
             if not {"produits", "inventaire"}.intersection(rights):
                 for field in ("quantity", "min_stock", "quantity_label"):
                     product.pop(field, None)
-        if self.online and not cached_only and not cached["payload"]["company"].get("allow_negative_stock_sale"):
+        if not from_cache and not cached_only and not cached["payload"]["company"].get("allow_negative_stock_sale"):
             visible = set(cached["payload"].get("visible_online_ids", [row["id"] for row in rows]))
             rows = [row for row in rows if row["id"] in visible]
-        return {"data": rows, "fromCache": not self.online, "cached_at": cached["at"], "scan_index": cached["payload"].get("scan_index")}
+        return {"data": rows, "fromCache": from_cache, "cached_at": cached["at"], "scan_index": cached["payload"].get("scan_index")}
 
     def _local_session(self, db, claims, adopt=False):
         session = self.store.get(db, self._session_key())
@@ -795,7 +847,7 @@ class OfflineBroker:
                     entries.append(ticket)
             close = db.execute("SELECT state FROM events WHERE id=?", (local.get("closing_event_id"),)).fetchone() if local and local.get("closed_at") else None
             issue = (self._till_issue(db) if current else None) or self.refusal
-        return {"online": self.online, "locked": current is None, "checking": self.checking,
+        return {"online": self.online, "server_reachable": self.server_reachable, "last_contact": self.network_last_contact, "revoked": self.network_revoked, "locked": current is None, "checking": self.checking,
                 "issue": issue,
                 "pending": entries, "to_review": to_review, "last_synced": self.last_synced, "journal_session": bool(local and not local.get("superseded") and (not local.get("closed_at") or not close or close["state"] != "applied"))}
 
@@ -804,20 +856,24 @@ class OfflineBroker:
             return self.state()
         revoked = False
         synced = 0
+        generation = self.network_generation
         try:
             with self.store.connection() as db:
-                servers = self.store.get(db, "servers", [])
+                servers = list(dict.fromkeys([*self.store.get(db, "servers", []), *([self.network_server] if self.network_server else [])]))
             for server in servers:
                 try:
                     health = self._remote(server, "/health", timeout=2)
-                    if health.get("status") != "ok" or health.get("app") != "EasyGest":
-                        continue
-                except (ConnectionError, BrokerError):
-                    if self.identity and self.identity["server"] == server:
-                        self.online = False
+                    self._network_result(server, generation, "reachable")
+                except ConnectionError:
+                    self._network_result(server, generation, "unreachable")
                     with self.store.connection() as db:
-                        scope = self.store.get(db, "server:" + server)["shop_id"]
-                    self._push_central(scope)
+                        pinned = self.store.get(db, "server:" + server)
+                    if pinned:
+                        self._push_central(pinned["shop_id"])
+                    continue
+                except (BrokerError, ValueError):
+                    self._network_result(server, generation, "reachable")
+                if generation != self.network_generation:
                     continue
                 pinned = None
                 with self.store.connection() as db:
@@ -838,7 +894,7 @@ class OfflineBroker:
                         if verified["hash"] != digest(status) or verified["counter"] != counter:
                             raise BrokerError(403, "Réponse de droits non authentifiée")
                         with self.store.connection() as db:
-                            if self.identity != selected:
+                            if self.identity != selected or generation != self.network_generation:
                                 raise BrokerError(423, "Identité changée pendant la synchronisation")
                             auth.update(access_token=status["access_token"], rights=status["rights"], user=status["user"])
                             self.store.put(db, selected["key"], auth)
@@ -856,11 +912,11 @@ class OfflineBroker:
                             elif local and mapping and status["cash_session"] and status["cash_session"]["id"] == mapping["cash_session_id"] and not self._till_issue(db):
                                 local.update(baseline=status["cash_session"], covered_event_ids=status["covered_event_ids"], server_session_id=mapping["cash_session_id"], superseded=False)
                                 self.store.put(db, self._session_key(), local)
-                        self.online = True
+                        self._network_result(server, generation, "authenticated")
                         self.refusal = None
                         self._delegation(server, auth)
                     except BrokerError as error:
-                        if error.status in {401, 403, 409}:
+                        if error.status in {401, 403, 409} and self.identity == selected and generation == self.network_generation:
                             self.refusal = refusal(error.code, error.reason)
                             with self.store.connection() as db:
                                 auth["denied"] = error.message
@@ -869,10 +925,12 @@ class OfflineBroker:
                             if self.identity == selected:
                                 self.identity = None
                             revoked = True
-                        self.online = False
+                            self._network_result(server, generation, "refused")
                     except ConnectionError:
-                        self.online = False
+                        pass
                     except (JWTError, KeyError, TypeError, ValueError):
+                        if self.identity != selected or generation != self.network_generation:
+                            continue
                         self.refusal = refusal("security_refusal", "Réponse de droits non authentifiée : reconnectez-vous au serveur")
                         with self.store.connection() as db:
                             auth["denied"] = "Réponse de droits non authentifiée : reconnectez-vous au serveur"
@@ -880,10 +938,23 @@ class OfflineBroker:
                             self.store.put(db, selected["key"], auth)
                         if self.identity == selected:
                             self.identity = None
-                        self.online = False
+                        self._network_result(server, generation, "refused")
                         revoked = True
                     finally:
                         self.checking = False
+                elif server == self.network_server and self.network_token:
+                    token = self.network_token
+                    try:
+                        self._remote(server, "/auth/me", token=token, timeout=5)
+                        self._network_result(server, generation, "authenticated")
+                    except BrokerError as error:
+                        if error.status in {401, 403} and generation == self.network_generation and token == self.network_token:
+                            self._network_result(server, generation, "refused")
+                            revoked = True
+                    except ConnectionError:
+                        pass
+                if pinned is None:
+                    continue
                 with self.store.connection() as db:
                     entries = self.store.events(db, pinned["shop_id"], pending=True)
                     fresh = [item for item in entries if item["state"] != "conflict"]
@@ -916,7 +987,7 @@ class OfflineBroker:
             if synced and not result["pending"]:
                 self.last_synced = datetime.now(timezone.utc).isoformat()
                 result["last_synced"] = self.last_synced
-            result["revoked"] = revoked
+            result["revoked"] = revoked or self.network_revoked
             result["synced"] = synced
             return result
         finally:

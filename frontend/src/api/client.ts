@@ -109,6 +109,9 @@ api.interceptors.response.use(
     return response;
   },
   async (error) => {
+    if (desktopOffline.available() && error.config && (!error.response || [401, 403].includes(error.response.status)) && error.config.headers?.["X-Easygest-Journal"] !== "1") {
+      void desktopOffline.refresh(true).catch(() => {});
+    }
     if (desktopOffline.available() && !error.response && !desktopOffline.state().locked) {
       const path = error.config?.url || "";
       if (path.startsWith("/cash-sessions") || ((error.config?.method || "get").toLowerCase() === "get")) {

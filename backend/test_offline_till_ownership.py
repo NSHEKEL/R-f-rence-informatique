@@ -1,6 +1,7 @@
 import json
 import sqlite3
 import sys
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -45,7 +46,9 @@ class OfflineTillOwnershipTests(unittest.TestCase):
 
     def disconnect(self):
         self.stop("server")
-        self.command("sync", wait=True)
+        deadline = time.monotonic() + 25
+        while self.command("sync", wait=True)["online"] and time.monotonic() < deadline:
+            time.sleep(1)
         self.assertFalse(self.command("state")["online"])
 
     def sale(self, till):

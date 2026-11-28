@@ -56,6 +56,26 @@ export function NetworkProvider({ children }: { children: ReactNode }) {
   const [journal, setJournal] = useState<JournalState | null>(null);
   const [rejected, setRejected] = useState<RejectedSale[]>(rejectedSales());
   const wasOnline = useRef(false);
+  const refreshing = useRef<Promise<boolean> | null>(null);
+
+  const applyJournal = useCallback((current: JournalState) => {
+    setJournal(current);
+    setOnline(current.online);
+    setServerReachable(current.server_reachable ?? current.online);
+    setPendingCount(current.pending.length + pendingProducts().length);
+    setSyncErrors(current.pending.filter((row) => row.reason).map((row) => `${row.reference} : ${row.reason}`));
+    if (current.online && !wasOnline.current) {
+      setJustReconnected(true);
+      window.setTimeout(() => setJustReconnected(false), RECONNECT_BANNER_MS);
+    }
+    if (current.last_contact) setLastContact(current.last_contact);
+    if (current.revoked) {
+      localStorage.removeItem("ri_token");
+      clearAuthCache();
+      window.dispatchEvent(new Event("ri:account-denied"));
+    }
+    wasOnline.current = current.online;
+  }, []);
 
   const sync = useCallback(async () => {
     const result = await flushPendingSales();
@@ -68,40 +88,38 @@ export function NetworkProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  const refresh = useCallback(async () => {
+  const performRefresh = useCallback(async () => {
     if (desktopOffline.available()) {
       try {
-        const current = await desktopOffline.refresh(true);
-        setJournal(current);
-        if (!current.locked || current.pending.length > 0 || current.revoked) {
-          setOnline(current.online);
-          setServerReachable(current.online);
-          setPendingCount(current.pending.length + pendingProducts().length);
-          setSyncErrors(current.pending.filter((row) => row.reason).map((row) => `${row.reference} : ${row.reason}`));
-          setJustReconnected(current.online && !wasOnline.current);
-          if (current.online) setLastContact(new Date().toISOString());
-          if (current.synced) window.dispatchEvent(new Event("ri:synced"));
-          if (current.online && !current.locked) {
-            const account = await desktopOffline.command<{ access_token: string }>("account");
-            localStorage.setItem("ri_token", account.access_token);
-            const products = await flushPendingProducts();
+        const current = await desktopOffline.refresh();
+        if (!desktopOffline.available()) return wasOnline.current;
+        applyJournal(current);
+        if (current.synced) window.dispatchEvent(new Event("ri:synced"));
+        if (current.online && !current.locked) {
+          const token = localStorage.getItem("ri_token");
+          const account = await desktopOffline.command<{ access_token: string }>("account");
+          if (localStorage.getItem("ri_token") === token) localStorage.setItem("ri_token", account.access_token);
+          void flushPendingProducts().then((products) => {
             if (products.synced) window.dispatchEvent(new Event("ri:synced"));
-            setPendingCount(current.pending.length + pendingProducts().length);
-          }
-          wasOnline.current = current.online;
-          return current.online;
+            setPendingCount(desktopOffline.state().pending.length + pendingProducts().length);
+          }).catch(() => {});
         }
+        return current.online;
       } catch { /* a local-store error is surfaced at checkout, never acknowledged as a sale */ }
+      return wasOnline.current;
     }
+    const target = getServerUrl();
     let reachable = false;
     try {
-      const { data } = await axios.get(`${getServerUrl()}/api/health`, { timeout: 5000 });
+      const { data } = await axios.get(`${target}/api/health`, { timeout: 5000 });
+      if (target !== getServerUrl()) return wasOnline.current;
       const authorized = !data.workstation_status || data.workstation_status === "approved";
       reachable = data.status === "ok" && data.app === "EasyGest" && authorized;
       setServerReachable(data.status === "ok" && data.app === "EasyGest");
       setWorkstationStatus(data.workstation_status || "");
       if (data.status === "ok" && data.app === "EasyGest") setLastContact(new Date().toISOString());
     } catch {
+      if (target !== getServerUrl()) return wasOnline.current;
       reachable = false;
       setServerReachable(false);
     }
@@ -123,34 +141,46 @@ export function NetworkProvider({ children }: { children: ReactNode }) {
     }
     wasOnline.current = reachable;
     return reachable;
-  }, [sync]);
+  }, [sync, applyJournal]);
+
+  const refresh = useCallback(() => {
+    if (refreshing.current) return refreshing.current;
+    const pending = performRefresh().finally(() => {
+      if (refreshing.current === pending) refreshing.current = null;
+    });
+    refreshing.current = pending;
+    return pending;
+  }, [performRefresh]);
 
   useEffect(() => {
     refresh();
-    const timer = window.setInterval(refresh, PING_INTERVAL_MS);
+    const timer = window.setInterval(refresh, desktopOffline.available() ? 2000 : PING_INTERVAL_MS);
     const onQueueChange = () => {
       if (desktopOffline.available()) {
-        const current = desktopOffline.state();
-        setJournal(current);
-        setPendingCount(current.pending.length + pendingProducts().length);
-        setSyncErrors(current.pending.filter((row) => row.reason).map((row) => `${row.reference} : ${row.reason}`));
-        setOnline(current.online);
+        applyJournal(desktopOffline.state());
         return;
       }
       setPendingCount(pendingSales().length + pendingProducts().length);
       setRejected(rejectedSales());
       setSyncErrors([...pendingSales().filter((entry) => entry.reason).map((entry) => `${entry.snapshot.reference} : ${entry.reason}`), ...pendingProducts().filter((entry) => entry.reason).map((entry) => `${entry.payload.sku} : ${entry.reason}`)]);
     };
-    window.addEventListener("online", refresh);
-    window.addEventListener("offline", refresh);
+    const onTransport = () => {
+      if (desktopOffline.available()) void desktopOffline.refresh(true).catch(() => {});
+      else void refresh();
+    };
+    window.addEventListener("online", onTransport);
+    window.addEventListener("offline", onTransport);
     window.addEventListener("ri:queue", onQueueChange);
+    const onJournal = () => { if (desktopOffline.available()) applyJournal(desktopOffline.state()); };
+    window.addEventListener("ri:offline-state", onJournal);
     return () => {
       window.clearInterval(timer);
-      window.removeEventListener("online", refresh);
-      window.removeEventListener("offline", refresh);
+      window.removeEventListener("online", onTransport);
+      window.removeEventListener("offline", onTransport);
       window.removeEventListener("ri:queue", onQueueChange);
+      window.removeEventListener("ri:offline-state", onJournal);
     };
-  }, [refresh]);
+  }, [refresh, applyJournal]);
 
   return (
     <NetworkContext.Provider

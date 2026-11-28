@@ -44,7 +44,7 @@ def broker():
                         _broker.sync()
                     except Exception:
                         pass
-                    threading.Event().wait(10)
+                    threading.Event().wait(5)
 
             threading.Thread(target=worker, name="offline-sync", daemon=True).start()
         return _broker

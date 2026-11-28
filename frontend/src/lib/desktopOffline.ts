@@ -17,6 +17,8 @@ export interface OfflineIssue {
 }
 export interface JournalState {
   online: boolean;
+  server_reachable?: boolean;
+  last_contact?: string | null;
   locked: boolean;
   checking: boolean;
   journal_session: boolean;
@@ -35,6 +37,8 @@ let ready = false;
 let serverAddress = () => localStorage.getItem("ri_server_url") || window.location.origin;
 const localHosts = new Set(["localhost", "127.0.0.1", "[::1]"]);
 let state: JournalState = { online: true, locked: true, checking: false, journal_session: false, pending: [], last_synced: null };
+let refreshGeneration = 0;
+let refreshing: Promise<JournalState> | null = null;
 
 function remoteApi() {
   try {
@@ -85,6 +89,10 @@ export const desktopOffline = {
     if (!response.ok) throw new DesktopOfflineError(response.status, typeof result.detail === "string" ? result.detail : "Récupération du journal local impossible : ne rouvrez pas la caisse");
   },
   async command<T>(action: string, params: Record<string, unknown> = {}): Promise<T> {
+    if (["login", "logout", "resume"].includes(action)) {
+      refreshGeneration += 1;
+      refreshing = null;
+    }
     if (!ready) throw new DesktopOfflineError(507, "Journal durable indisponible sur ce poste : vente hors ligne non validée");
     const response = await fetch("/api/local-offline/command", {
       method: "POST", headers: { "Content-Type": "application/json", "X-Easygest-Offline": nonce },
@@ -99,10 +107,18 @@ export const desktopOffline = {
     return result as T;
   },
   async refresh(sync = false) {
-    const next = await this.command<JournalState>(sync ? "sync" : "state");
-    state = next;
-    window.dispatchEvent(new CustomEvent("ri:offline-state", { detail: next }));
-    return next;
+    if (refreshing) return refreshing;
+    const generation = ++refreshGeneration;
+    const pending = this.command<JournalState>(sync ? "sync" : "state").then((next) => {
+      if (generation !== refreshGeneration) return state;
+      state = next;
+      window.dispatchEvent(new CustomEvent("ri:offline-state", { detail: next }));
+      return next;
+    }).finally(() => {
+      if (refreshing === pending) refreshing = null;
+    });
+    refreshing = pending;
+    return pending;
   },
   async login(server: string, email: string, password: string, trusted_fingerprint?: string) {
     const result = await this.command<DesktopAccount>("login", { server, email, password, trusted_fingerprint });
