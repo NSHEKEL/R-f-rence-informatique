@@ -61,9 +61,10 @@ export default function Caisse() {
       api.get<CashSessionDetail | null>("/cash-sessions/today"),
       canClosures ? api.get<CashSession[]>("/cash-sessions", { params: { limit: 15 } }) : Promise.resolve({ data: [] }),
     ]);
+    const rows = session.data ? (await api.get<CashMovement[]>(`/cash-sessions/${session.data.id}/movements`)).data : [];
     setToday(session.data);
     setHistory(sessions.data);
-    setMovements(session.data ? (await api.get<CashMovement[]>(`/cash-sessions/${session.data.id}/movements`)).data : []);
+    setMovements(rows);
   }, [canClosures]);
 
   useEffect(() => {

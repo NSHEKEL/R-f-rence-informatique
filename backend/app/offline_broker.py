@@ -592,6 +592,36 @@ class OfflineBroker:
                 result[key] = None
         return result
 
+    def _cash_resource(self, db, path, claims, rights):
+        parts = path.strip("/").split("/")
+        try:
+            if len(parts) != 3:
+                raise ValueError
+            requested = int(parts[1])
+        except ValueError:
+            raise BrokerError(404, "Caisse introuvable") from None
+        if parts[2] == "z" and ("soldes_consulter" not in rights or not {"caisse_z", "clotures_consulter"}.intersection(rights)):
+            raise BrokerError(403, "Consultation de l'état Z non autorisée")
+        key = self._session_key()
+        local = self.store.get(db, key)
+        for session_id in [None, *self.store.get(db, "sessions:" + key, [])]:
+            if local and session_id == local["uuid"]:
+                continue
+            candidate = local if session_id is None else self.store.get(db, "session-archive:" + key + ":" + session_id)
+            if candidate and requested in (candidate["id"], candidate.get("server_session_id"), (candidate.get("baseline") or {}).get("id")):
+                detail = self._detail(db, candidate, claims, rights)
+                return detail["movements"] if parts[2] == "movements" else detail
+        cached = self.store.get(db, "cache:" + key + ":" + path)
+        if cached is None:
+            raise BrokerError(503, "Les données de cette caisse ne sont pas encore disponibles sur ce poste")
+        if "clotures_consulter" not in rights:
+            views = [self.store.get(db, "cache:" + key + ":/cash-sessions/" + view) for view in ("current", "today")]
+            if not any(view and view["id"] == requested and (view.get("opened_by") or {}).get("id") == int(claims["sub"]) for view in views):
+                raise BrokerError(403, "Consultation de la caisse d'un autre caissier non autorisée")
+        if parts[2] == "movements" and "soldes_consulter" not in rights:
+            return [{**row, "amount": None} for row in cached]
+        return cached
+
     def request(self, method, path, data=None):
         method = method.upper()
         path = path.split("?")[0]
@@ -616,6 +646,8 @@ class OfflineBroker:
             auth, claims, rights = self._auth(db)
             if path.startswith("/cash-sessions") and "caisse" not in rights:
                 raise BrokerError(403, "Consultation de caisse non autorisée")
+            if method == "GET" and path.startswith("/cash-sessions/") and path.endswith(("/movements", "/z")):
+                return self._cash_resource(db, path, claims, rights)
             session = self._local_session(db, claims, adopt=method == "GET" and path.startswith("/cash-sessions"))
             if method == "GET":
                 if path == "/auth/me":
@@ -636,10 +668,6 @@ class OfflineBroker:
                 if path == "/cash-sessions":
                     latest = self.store.get(db, self._session_key())
                     return [self._detail(db, latest, claims, rights)] if latest else []
-                if path.startswith("/cash-sessions/") and path.endswith(("/movements", "/z")):
-                    today = session or self.store.get(db, self._session_key())
-                    detail = self._detail(db, today, claims, rights) if today else None
-                    return detail["movements"] if path.endswith("/movements") and detail else detail or []
                 if path == "/settings/company" or path == "/settings/pos-display":
                     cached = self.store.get(db, self.store.get(db, "active-catalogue:" + self._session_key(), ""))
                     if cached:

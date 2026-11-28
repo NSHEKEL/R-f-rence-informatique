@@ -5,6 +5,7 @@ import unittest
 import urllib.error
 import urllib.request
 import uuid
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -303,6 +304,39 @@ class OfflineTillOwnershipTests(unittest.TestCase):
         self.assertEqual(self.command("state")["pending"], [])
         print("REVIEW_CLOSED_TODAY current=None today_closed=True reopening_prompt=False pending=0", flush=True)
 
+    def test_replacement_resources_never_come_from_superseded_journal(self):
+        self.prepare()
+        self.disconnect()
+        local = self.command("request", method="GET", path="/cash-sessions/current")
+        self.command("request", method="POST", path="/cash-sessions/movements", data={"type": "in", "amount": 37, "reason": "ORIGINAL-MOVEMENT"})
+        self.start("server")
+        self.http("server", "/cash-sessions/close", {"cash_session_id": self.original["id"], "closing_balance": 170100}, self.admin)
+        request = urllib.request.Request(self.server + "/api/cash-sessions/open", data=json.dumps({"opening_balance": 190000}).encode(), headers={"Content-Type": "application/json", "Authorization": "Bearer " + self.admin, "X-Workstation-Name": "PC-AUTRE"})
+        with urllib.request.urlopen(request, timeout=35) as response:
+            replacement = json.load(response)
+        self.http("server", "/cash-sessions/movements", {"type": "in", "amount": 91, "reason": "REPLACEMENT-MOVEMENT"}, self.admin)
+        self.command("sync", wait=True)
+        for suffix in ("movements", "z"):
+            path = f"/cash-sessions/{replacement['id']}/{suffix}"
+            data = self.http("server", path, token=self.admin)
+            self.assertTrue(self.command("remember", path=path, data=data, access_token=self.command("account")["access_token"])["cached"])
+        self.disconnect()
+        pending = self.command("state")["pending"]
+        self.assertEqual(self.command("request", method="GET", path="/cash-sessions/today")["id"], replacement["id"])
+        movements = self.command("request", method="GET", path=f"/cash-sessions/{replacement['id']}/movements")
+        report = self.command("request", method="GET", path=f"/cash-sessions/{replacement['id']}/z")
+        print("RESOURCE_ID_PROBE " + json.dumps({"requested": replacement["id"], "reasons": [row["reason"] for row in movements], "z_session": report.get("session_id", report.get("id"))}), flush=True)
+        self.assertEqual([row["reason"] for row in movements], ["REPLACEMENT-MOVEMENT"])
+        self.assertEqual(report["session_id"], replacement["id"])
+        old = self.command("request", method="GET", path=f"/cash-sessions/{local['id']}/movements")
+        self.assertEqual([row["reason"] for row in old], ["ORIGINAL-MOVEMENT"])
+        for suffix in ("movements", "z"):
+            with self.assertRaises(urllib.error.HTTPError) as failure:
+                self.command("request", method="GET", path=f"/cash-sessions/999999/{suffix}")
+            self.assertEqual(failure.exception.code, 503)
+        self.assertEqual(self.command("state")["pending"], pending)
+        print("REVIEW_RESOURCE_ID replacement_correct=True old_explicit_read=True unknown_unavailable=True originals_preserved=True", flush=True)
+
     def test_legacy_empty_workstation_is_explicitly_unverified(self):
         self.prepare()
         with sqlite3.connect(self.root / "server" / "business.sqlite3") as db:
@@ -316,6 +350,50 @@ class OfflineTillOwnershipTests(unittest.TestCase):
 
 
 class TillOwnershipPolicyTests(unittest.TestCase):
+    def test_resources_bind_local_archived_and_cached_ids_and_keep_permissions(self):
+        from app.offline_broker import BrokerError, OfflineBroker
+
+        broker = OfflineBroker.__new__(OfflineBroker)
+        broker.identity = {"scope": "shop", "user_id": 1}
+        broker.store = Mock()
+        broker.store.connection.return_value = nullcontext(None)
+        rights = {"caisse", "soldes_consulter", "caisse_z"}
+        broker._auth = Mock(return_value=({}, {"sub": "1"}, rights))
+        broker._local_session = Mock(side_effect=AssertionError("Resource reads must not adopt a till"))
+        broker._detail = lambda db, session, claims, rights: {"id": session["id"], "movements": [{"reason": session["uuid"]}]}
+        key = "session:shop:1"
+        values = {
+            key: {"uuid": "new", "id": -20, "server_session_id": 20},
+            "sessions:" + key: ["old", "new"],
+            "session-archive:" + key + ":old": {"uuid": "old", "id": -10, "baseline": {"id": 10}, "superseded": True},
+            "cache:" + key + ":/cash-sessions/30/movements": [{"session_id": 30, "amount": 91}],
+            "cache:" + key + ":/cash-sessions/31/movements": [],
+            "cache:" + key + ":/cash-sessions/30/z": {"session_id": 30},
+            "cache:" + key + ":/cash-sessions/current": {"id": 30, "opened_by": {"id": 1}},
+            "cache:" + key + ":/cash-sessions/today": {"id": 31, "opened_by": {"id": 1}},
+        }
+        broker.store.get.side_effect = lambda db, name, default=None: values.get(name, default)
+        for session_id, expected in ((-20, "new"), (20, "new"), (-10, "old"), (10, "old")):
+            self.assertEqual(broker.request("GET", f"/cash-sessions/{session_id}/movements"), [{"reason": expected}])
+        self.assertEqual(broker.request("GET", "/cash-sessions/31/movements"), [])
+        with self.assertRaises(BrokerError) as missing:
+            broker.request("GET", "/cash-sessions/999/movements")
+        self.assertEqual(missing.exception.status, 503)
+        rights.remove("soldes_consulter")
+        self.assertIsNone(broker.request("GET", "/cash-sessions/30/movements")[0]["amount"])
+        with self.assertRaises(BrokerError) as forbidden:
+            broker.request("GET", "/cash-sessions/30/z")
+        self.assertEqual(forbidden.exception.status, 403)
+        rights.add("soldes_consulter")
+        self.assertEqual(broker.request("GET", "/cash-sessions/30/movements")[0]["amount"], 91)
+        self.assertEqual(broker.request("GET", "/cash-sessions/30/z")["session_id"], 30)
+        values["cache:" + key + ":/cash-sessions/current"]["opened_by"]["id"] = 2
+        with self.assertRaises(BrokerError) as other:
+            broker.request("GET", "/cash-sessions/30/movements")
+        self.assertEqual(other.exception.status, 403)
+        rights.add("clotures_consulter")
+        self.assertEqual(broker.request("GET", "/cash-sessions/30/movements")[0]["amount"], 91)
+
     def test_previous_ip_attestation_cannot_authorize_a_reassigned_ip(self):
         from app.offline_broker import OfflineBroker
 
