@@ -97,3 +97,65 @@ test('checkout retains client_id and cart when the local fallback temporarily ca
   assert.equal(receipts.length, 1);
   assert.equal(resets, 1);
 });
+
+function onlineOnlyDesktop() {
+  let cursor = 0, value, status = { online: false, server_reachable: false, locked: true, pending: [], last_synced: null };
+  let queued = [{ payload: { sku: 'PENDING' } }], uploads = 0, rawProbes = 0, fail = false;
+  const states = [], events = [], requests = [], output = {};
+  const storage = new Map([['ri_token', 'token'], ['ri_auth_cache', JSON.stringify({ token: 'token', user: { id: 1, role: 'vendeur' }, rights: [] })]]);
+  const localStorage = { getItem: key => storage.get(key) || null, setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key) };
+  const react = {
+    createContext: () => ({ Provider: 'provider' }), useContext() {}, useCallback: fn => fn, useEffect() {},
+    useState(initial) { const index = cursor++; if (!(index in states)) states[index] = initial; return [states[index], next => { states[index] = next; }]; },
+    useRef(initial) { const index = cursor++; return states[index] ??= { current: initial }; },
+  };
+  const api = { get: async path => { requests.push(path); if (fail) throw { response: { status: fail } }; return { data: path === '/auth/me' ? { id: 1, role: 'admin' } : { allowed: ['produits'] } }; } };
+  const offline = { pendingSales: () => [], pendingProducts: () => queued, rejectedSales: () => [], flushPendingSales: async () => ({ synced: 0 }), flushPendingProducts: async () => { uploads += queued.length; queued = []; return { synced: 1 }; } };
+  vm.runInNewContext(compile('context/NetworkContext.tsx'), {
+    exports: output, Event, localStorage,
+    window: { dispatchEvent: event => events.push(event.type), setTimeout() {}, setInterval() {}, clearInterval() {}, addEventListener() {}, removeEventListener() {} },
+    require: path => path === 'react' ? react : path === 'react/jsx-runtime' ? { jsx: (_type, props) => { value = props.value; } }
+      : path === 'axios' ? { __esModule: true, default: { get: async () => { rawProbes++; throw Error('not an authority'); } } }
+      : path === '../api/client' ? { __esModule: true, getServerUrl: () => 'http://lan', default: api }
+      : path === '../lib/desktopOffline' ? { desktopOffline: { available: () => true, state: () => status, refresh: async () => status } }
+      : path === '../lib/authCache' ? { authDenied: error => [401, 403].includes(error.response?.status), clearAuthCache: () => storage.delete('ri_auth_cache'), writeAuthCache: (token, user, rights) => storage.set('ri_auth_cache', JSON.stringify({ token, user, rights })) } : offline,
+  });
+  const render = () => { cursor = 0; output.NetworkProvider({ children: null }); return value; };
+  return { render, events, requests, storage, get uploads() { return uploads; }, get rawProbes() { return rawProbes; },
+    connect() { status = { ...status, online: true, server_reachable: true }; }, deny(code) { fail = code; } };
+}
+
+test('online-only desktop reconnect uploads queued product edits and refreshes role/rights for AdminRoute without a health writer', async () => {
+  const app = onlineOnlyDesktop();
+  await app.render().refresh();
+  assert.equal(app.uploads, 0);
+  assert.equal(app.requests.length, 0);
+  app.connect();
+  await app.render().refresh();
+  const network = app.render();
+  const cached = JSON.parse(app.storage.get('ri_auth_cache'));
+  assert.equal(app.uploads, 1);
+  assert.equal(network.pendingCount, 0);
+  assert.equal(cached.user.role, 'admin');
+  assert.deepEqual(cached.rights, ['produits']);
+  assert.ok(app.events.includes('ri:account-validated'));
+  assert.ok(app.events.includes('ri:synced'));
+  assert.deepEqual(app.requests, ['/auth/me', '/permissions/me']);
+  assert.equal(network.online, true);
+  assert.equal(app.rawProbes, 0);
+});
+
+test('online-only account refresh failures preserve broker reachability and pending products; 401/403 still deny immediately', async () => {
+  for (const code of [503, 401, 403]) {
+    const app = onlineOnlyDesktop();
+    app.connect();
+    app.deny(code);
+    await app.render().refresh();
+    assert.equal(app.render().online, true);
+    assert.equal(app.uploads, 0);
+    assert.equal(app.render().pendingCount, 1);
+    assert.equal(app.events.includes('ri:account-denied'), code !== 503);
+    assert.equal(app.storage.has('ri_token'), code === 503);
+    assert.equal(app.rawProbes, 0);
+  }
+});

@@ -88,6 +88,25 @@ export function NetworkProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  const refreshOnlineAccount = useCallback(async () => {
+    const token = localStorage.getItem("ri_token");
+    const target = getServerUrl();
+    try {
+      if (!token || JSON.parse(localStorage.getItem("ri_auth_cache") || "{}").token !== token) return;
+      const [account, permissions] = await Promise.all([api.get<User>("/auth/me"), api.get<{ allowed: string[] }>("/permissions/me")]);
+      if (localStorage.getItem("ri_token") !== token || getServerUrl() !== target) return;
+      writeAuthCache(token, account.data, permissions.data.allowed);
+      window.dispatchEvent(new Event("ri:account-validated"));
+      await sync();
+    } catch (error) {
+      if (localStorage.getItem("ri_token") === token && getServerUrl() === target && authDenied(error)) {
+        localStorage.removeItem("ri_token");
+        clearAuthCache();
+        window.dispatchEvent(new Event("ri:account-denied"));
+      }
+    }
+  }, [sync]);
+
   const performRefresh = useCallback(async () => {
     if (desktopOffline.available()) {
       try {
@@ -103,6 +122,8 @@ export function NetworkProvider({ children }: { children: ReactNode }) {
             if (products.synced) window.dispatchEvent(new Event("ri:synced"));
             setPendingCount(desktopOffline.state().pending.length + pendingProducts().length);
           }).catch(() => {});
+        } else if (current.online && !current.revoked && current.pending.length === 0) {
+          await refreshOnlineAccount();
         }
         return current.online;
       } catch { /* a local-store error is surfaced at checkout, never acknowledged as a sale */ }
@@ -128,20 +149,10 @@ export function NetworkProvider({ children }: { children: ReactNode }) {
       setJustReconnected(true);
       window.setTimeout(() => setJustReconnected(false), RECONNECT_BANNER_MS);
     }
-    let authenticated = false;
-    try { authenticated = Boolean(localStorage.getItem("ri_token") && JSON.parse(localStorage.getItem("ri_auth_cache") || "{}").token === localStorage.getItem("ri_token")); } catch { /* no cached login */ }
-    if (reachable && authenticated) {
-      try {
-        const [account, permissions] = await Promise.all([api.get<User>("/auth/me"), api.get<{ allowed: string[] }>("/permissions/me")]);
-        const token = localStorage.getItem("ri_token");
-        if (token) { writeAuthCache(token, account.data, permissions.data.allowed); window.dispatchEvent(new Event("ri:account-validated")); await sync(); }
-      } catch (error) {
-        if (authDenied(error)) { localStorage.removeItem("ri_token"); clearAuthCache(); window.dispatchEvent(new Event("ri:account-denied")); }
-      }
-    }
+    if (reachable) await refreshOnlineAccount();
     wasOnline.current = reachable;
     return reachable;
-  }, [sync, applyJournal]);
+  }, [refreshOnlineAccount, applyJournal]);
 
   const refresh = useCallback(() => {
     if (refreshing.current) return refreshing.current;
