@@ -135,10 +135,13 @@ class ServerOnlyWorkstationTests(unittest.TestCase):
         self.start("poste")
         self.command("resume")
         self.assertEqual([row["id"] for row in self.command("state")["pending"]], [row["id"] for row in before])
+        self.assertEqual(self.command("closure_check", cash_session_id=till["id"]), {"pending": 2})
+        self.assertEqual(self.command("closure_check", cash_session_id=till["id"] + 1000), {"pending": 0})
         self.start("server")
         self.await_state(lambda state: not state["pending"])
         self.command("sync", wait=True)
         self.assertEqual(self.command("state")["pending"], [])
+        self.assertEqual(self.command("closure_check", cash_session_id=till["id"]), {"pending": 0})
         with sqlite3.connect(self.root / "server" / "business.sqlite3") as db:
             self.assertEqual(db.execute("SELECT count(*) FROM sales WHERE client_id=?", (legacy_id,)).fetchone()[0], 1)
         self.assertEqual(self.http("server", "/cash-sessions/current", token=token)["id"], till["id"])
