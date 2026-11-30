@@ -76,7 +76,7 @@ test('desktop cash and scan always use LAN transport even with an active old jou
     window: { location: { pathname: '/vente' } },
     require: name => name === 'axios' ? { __esModule: true, default: transport } : { desktopOffline: {
       available: () => true, writesEnabled: false, state: () => state,
-      command: async action => { commands.push(action); }, refresh: async sync => { refreshes.push(sync); },
+      command: async action => { commands.push(action); }, refresh: async sync => { refreshes.push(sync); return state; },
     } },
   });
   for (const path of ['/cash-sessions/current', '/products/by-code/SCAN']) assert.equal((await output.default.get(path)).data.id, 42);
@@ -88,6 +88,12 @@ test('desktop cash and scan always use LAN transport even with an active old jou
   assert.equal(requests.every(request => request.baseURL === 'http://192.168.1.20:8000/api'), true);
   assert.equal(refreshes.every(Boolean), true);
   assert.equal(state.pending.length, 1);
+  down = false;
+  const beforeClose = requests.length;
+  await assert.rejects(output.default.post('/cash-sessions/close', { cash_session_id: 42 }), /rapprocher/);
+  assert.equal(requests.length, beforeClose, 'A closure must never reach the server before the legacy journal is reconciled');
+  state.pending = [];
+  assert.equal((await output.default.post('/cash-sessions/close', { cash_session_id: 42 })).data.id, 42);
 });
 
 test('real checkout keeps its cart on outage and never calls a local receipt path', async () => {
