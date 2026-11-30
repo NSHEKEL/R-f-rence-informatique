@@ -147,3 +147,25 @@ test('checkout budgets only the desktop action and routes a known unreachable ti
     assert.deepEqual(calls, expected === null ? [] : [expected]);
   }
 });
+
+test('a credit limit refusal later than 800 ms never produces a local receipt', async () => {
+  const file = ts.createSourceFile('page.tsx', fs.readFileSync(`${__dirname}/src/pages/NouvelleVente.tsx`, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  let checkout;
+  function walk(node) { if (ts.isFunctionDeclaration(node) && node.name?.text === 'checkout') checkout = node.getText(file); ts.forEachChild(node, walk); }
+  walk(file);
+  const receipts = [], errors = []; let locals = 0, resets = 0;
+  const context = vm.createContext({ saving: false, cart: [{ product: { id: 1 }, quantity: 1 }], payment: 'Crédit', gift: false, checkoutId: { current: 'credit-id' },
+    setSaving() {}, setError: error => errors.push(error), session: { id: 42 }, customer: { id: 1 }, priceMode: 'detail', note: '', discount: 0, paidAmount: 0, legs: {}, user: {},
+    linePrice: () => 100, priceWillBeSaved: () => false, api: { post: async (_path, _payload, options) => {
+      await new Promise(resolve => setTimeout(resolve, Math.min(options.timeout, 850)));
+      throw new axios.AxiosError('credit refusal', 'ERR_BAD_REQUEST', {}, undefined, options.timeout < 850 ? undefined : { status: 400, data: { detail: 'Plafond de crédit dépassé' } });
+    } }, desktopOffline: { available: () => true, state: () => snapshot, sale: async payload => { locals++; return payload; } },
+    axios, apiErrorMessage: detail => detail, offlineSale: () => ({ total: 100 }), finishSale: receipt => receipts.push(receipt), resetCart() { resets++; }, loadProducts() {}, loadSession() {},
+  });
+  vm.runInContext(compile(checkout), context);
+  await vm.runInContext('checkout()', context);
+  assert.equal(locals, 0);
+  assert.equal(receipts.length, 0);
+  assert.equal(resets, 0);
+  assert.match(errors.at(-1), /crédit/);
+});

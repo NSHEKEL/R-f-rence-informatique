@@ -799,9 +799,10 @@ export default function NouvelleVente() {
               .map(([method, amount]) => ({ method, amount }))
           : undefined,
     };
+    const credit = !gift && (payload.payment_method.toLowerCase().includes("crédit") || payload.payments?.some(leg => leg.method.toLowerCase().includes("crédit")));
     try {
       if (desktopOffline.available() && (desktopOffline.state().journal_session || !desktopOffline.state().online || (!desktopOffline.state().locked && desktopOffline.state().server_reachable === false))) throw new Error("Journal provisoire");
-      const res = await api.post<Sale>("/sales", payload, { timeout: desktopOffline.available() ? 800 : 15000 });
+      const res = await api.post<Sale>("/sales", payload, { timeout: desktopOffline.available() && !credit ? 800 : 15000 });
       finishSale(res.data);
       resetCart();
       void Promise.allSettled([loadProducts(), loadSession()]);
@@ -814,6 +815,10 @@ export default function NouvelleVente() {
             : "Erreur lors de l'encaissement"
         );
         setSaving(false);
+        return;
+      }
+      if (credit) {
+        setError("Vente à crédit non confirmée : validation du plafond par le serveur nécessaire. Conservez le panier et réessayez après reconnexion.");
         return;
       }
       // No answer from the server: keep the ticket locally and print it.

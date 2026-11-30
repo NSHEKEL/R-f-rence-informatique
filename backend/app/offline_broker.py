@@ -535,6 +535,8 @@ class OfflineBroker:
     def sale(self, payload, snapshot):
         with self.store.connection() as db:
             auth, claims, rights = self._auth(db, "vente_nouvelle")
+            if "crédit" in (payload.get("payment_method") or "").lower() or any("crédit" in (leg.get("method") or "").lower() for leg in payload.get("payments") or []):
+                raise BrokerError(409, "Vente à crédit indisponible hors ligne : validation du plafond par le serveur nécessaire")
             self._require_local_till(db)
             session = self._local_session(db, claims, adopt=True)
             if session is None:
