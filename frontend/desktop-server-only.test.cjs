@@ -53,6 +53,14 @@ test('a definite validation refusal permits correction without issuing any recei
   assert.equal(checkout.hasPending(), false);
 });
 
+test('a definitive 409 packaging refusal frees the original so the corrected cart is sent', async () => {
+  const checkout = helper.createServerCheckout(storage(), 'shop:cashier');
+  await assert.rejects(checkout.send(payload, async () => { throw { response: { status: 409, data: { detail: 'Conditionnement modifié' } } }; }));
+  assert.equal(checkout.hasPending(), false);
+  const corrected = { ...payload, items: [{ product_id: 1, quantity: 2 }] };
+  await checkout.send(corrected, async body => { assert.equal(JSON.stringify(body), JSON.stringify(corrected)); return {}; });
+});
+
 test('desktop cash and scan always use LAN transport even with an active old journal; no fallback on outage', async () => {
   const commands = [], requests = [], refreshes = [], output = {};
   let down = false;
