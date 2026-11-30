@@ -141,6 +141,19 @@ interface CartLine {
   discount?: number;
 }
 
+interface ServerCartDraft {
+  cart: CartLine[];
+  customer: Customer | null;
+  customerQuery: string;
+  note: string;
+  discount: number;
+  payment: string;
+  legs: Record<string, number>;
+  paidAmount: number;
+  priceMode: PriceMode;
+  gift: boolean;
+}
+
 /** Price actually charged for a cart line. */
 function linePrice(line: CartLine, _mode: PriceMode): number {
   if (line.packaging_divisor) return line.price ?? dividePackaging(line.product, line.packaging_divisor, line.price_tier || "detail", line.quantity).unitPrice;
@@ -252,7 +265,7 @@ export default function NouvelleVente() {
   const [cart, setCart] = useState<CartLine[]>([]);
   const checkoutId = useRef("");
   const checkoutScope = JSON.stringify([getServerUrl(), user?.id]);
-  const serverCheckout = useMemo(() => createServerCheckout(localStorage, checkoutScope), [checkoutScope]);
+  const serverCheckout = useMemo(() => createServerCheckout<ServerCartDraft>(localStorage, checkoutScope), [checkoutScope]);
   const [unconfirmed, setUnconfirmed] = useState(() => serverCheckout.hasPending());
   useEffect(() => { setUnconfirmed(serverCheckout.hasPending()); }, [serverCheckout]);
   const [customerQuery, setCustomerQuery] = useState("");
@@ -763,14 +776,39 @@ export default function NouvelleVente() {
     setSaving(true);
     setError("");
     try {
-      const sale = await serverCheckout.send(payload, async (original) => (await api.post<Sale>("/sales", original, { timeout: 15000 })).data);
+      const sale = await serverCheckout.send(payload, async (original) => (await api.post<Sale>("/sales", original, { timeout: 15000 })).data, {
+        draft: { cart, customer, customerQuery, note, discount, payment, legs, paidAmount, priceMode, gift },
+        restore: async (original, saved) => {
+          if (!saved) {
+            const rows = (await api.get<Product[]>("/products/pos")).data;
+            const restored = original.items.map((item): CartLine => {
+              const product = rows.find((row) => row.id === item.product_id);
+              if (!product) throw new Error("Article du ticket introuvable : original conservé, vérification administrateur nécessaire.");
+              return { product: withPackaging(product, item.packaging_id), sourceProduct: product, quantity: item.quantity, price: item.unit_price, discount: item.discount, scanned_code: item.scanned_code, packaging_id: item.packaging_id, packaging_divisor: item.packaging_divisor, price_tier: item.price_tier, packagingQuantity: item.packaging_quantity, pieceQuantity: item.piece_quantity };
+            });
+            const originalCustomer = original.customer_id ? (await api.get<Customer>(`/customers/${original.customer_id}`)).data : null;
+            saved = { cart: restored, customer: originalCustomer, customerQuery: originalCustomer?.name || "", note: original.note, discount: original.discount, payment: original.payment_method, legs: Object.fromEntries((original.payments || []).map((leg) => [leg.method, leg.amount])), paidAmount: original.paid_amount, priceMode: original.price_mode as PriceMode, gift: original.is_gift || false };
+          }
+          setCart(saved.cart);
+          setCustomer(saved.customer);
+          setCustomerQuery(saved.customerQuery);
+          setNote(saved.note);
+          setDiscount(saved.discount);
+          setPayment(saved.payment);
+          setLegs(saved.legs);
+          setPaidAmount(saved.paidAmount);
+          setPriceMode(saved.priceMode);
+          setGift(saved.gift);
+          checkoutId.current = original.client_id;
+        },
+      });
       finishSale(sale);
       resetCart();
       void Promise.allSettled([loadProducts(), loadSession()]);
     } catch (error) {
       setError(axios.isAxiosError(error) && error.response
         ? apiErrorMessage(error.response.data?.detail, "Vente non confirmée par le serveur.")
-        : "Serveur local indisponible — reconnexion automatique… Aucun reçu émis. Le panier est conservé ; réessayez pour rejouer uniquement le ticket original.");
+        : error instanceof Error && !axios.isAxiosError(error) ? error.message : "Serveur local indisponible — reconnexion automatique… Aucun reçu émis. Le panier est conservé ; réessayez pour rejouer uniquement le ticket original.");
     } finally {
       setUnconfirmed(serverCheckout.hasPending());
       setSaving(false);
