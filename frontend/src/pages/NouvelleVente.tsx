@@ -916,6 +916,11 @@ export default function NouvelleVente() {
    * touched — the cart is kept on this till until the cashier resumes it.
    */
   function parkCart() {
+    if (saving) return;
+    if (desktopOffline.writesEnabled === false && (desktopOffline.available() || desktopOffline.local()) && serverCheckout.hasPending()) {
+      setError("Vente envoyée non confirmée : rejouez le ticket original avant de mettre un panier en attente.");
+      return;
+    }
     if (cart.length === 0) return;
     const entry: ParkedCart = {
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -940,6 +945,11 @@ export default function NouvelleVente() {
 
   /** Brings a parked ticket back into the cart and frees its slot. */
   function resumeCart(id: string) {
+    if (saving) return;
+    if (desktopOffline.writesEnabled === false && (desktopOffline.available() || desktopOffline.local()) && serverCheckout.hasPending()) {
+      setError("Vente envoyée non confirmée : rejouez le ticket original avant de reprendre un panier en attente.");
+      return;
+    }
     const entry = readParked().find((p) => p.id === id);
     if (!entry) return;
     // Drop lines whose product vanished or no longer has enough stock.

@@ -123,3 +123,23 @@ test('real checkout keeps its cart on outage and never calls a local receipt pat
   assert.equal(receipts[0].reference, 'SERVER');
   assert.equal(reset, 1);
 });
+
+test('an unresolved server sale cannot be parked or replaced by a resumed ticket', () => {
+  const page = ts.createSourceFile('NouvelleVente.tsx', fs.readFileSync(`${__dirname}/src/pages/NouvelleVente.tsx`, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const functions = [];
+  function visit(node) { if (ts.isFunctionDeclaration(node) && ['parkCart', 'resumeCart'].includes(node.name?.text)) functions.push(node.getText(page)); ts.forEachChild(node, visit); }
+  visit(page);
+  const errors = [], disk = storage(), checkout = helper.createServerCheckout(disk, 'shop:1');
+  disk.setItem('ri_server_checkout:' + encodeURIComponent('shop:1'), JSON.stringify(payload));
+  const context = vm.createContext({
+    saving: false, serverCheckout: checkout, desktopOffline: { writesEnabled: false, available: () => true },
+    cart: [{ product: { id: 1 } }], customer: null, customerQuery: '', note: '', discount: 0, payment: 'Espèces', legs: {},
+    readParked: () => [], setError: error => errors.push(error), localStorage: { setItem() { assert.fail('Unresolved sale must not be parked'); } },
+    resetCart() { assert.fail('Unresolved sale must not lose its cart'); }, setParked() {}, setFlash() {}, PARK_KEY: 'parked', window: { setTimeout() {} },
+  });
+  vm.runInContext(compile(functions.join('\n')), context);
+  vm.runInContext('parkCart(); resumeCart("old")', context);
+  assert.equal(errors.length, 2);
+  assert.match(errors[0], /ticket original/);
+  assert.match(errors[1], /ticket original/);
+});
