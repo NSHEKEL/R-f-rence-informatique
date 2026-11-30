@@ -175,3 +175,56 @@ test('product-form barcode requests do not inherit a POS deadline', async () => 
   await assert.rejects(view.api.get('/products/by-code/FORM'));
   assert.equal(view.configs[0].timeout, 0);
 });
+
+test('reconciled journal credit reaches its confirmed server till without changing the cash journal', async () => {
+  const file = ts.createSourceFile('page.tsx', fs.readFileSync(`${__dirname}/src/pages/NouvelleVente.tsx`, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  let checkout;
+  function walk(node) { if (ts.isFunctionDeclaration(node) && node.name?.text === 'checkout') checkout = node.getText(file); ts.forEachChild(node, walk); }
+  walk(file);
+  const journal = { ...snapshot, checking: false, journal_session: true, online_till: { local_id: -17, server_id: 42 } };
+  const posts = [], receipts = [], errors = [];
+  let locals = 0, resets = 0, failed = false;
+  const context = vm.createContext({ saving: false, cart: [{ product: { id: 1 }, quantity: 1 }], payment: 'Crédit', gift: false, checkoutId: { current: 'reconciled-credit' },
+    setSaving() {}, setError: error => errors.push(error), session: { id: -17 }, customer: { id: 1 }, priceMode: 'detail', note: '', discount: 0, paidAmount: 0, legs: {}, total: 100, user: {},
+    linePrice: () => 100, priceWillBeSaved: () => false, api: { post: async (_path, payload, options) => {
+      posts.push({ ...payload, timeout: options.timeout });
+      if (failed) throw new axios.AxiosError('no response', 'ERR_NETWORK', {});
+      return { data: { ...payload, id: 99 } };
+    } }, desktopOffline: { available: () => true, state: () => journal, sale: async () => { locals++; throw Error('credit must not be local'); } },
+    axios, apiErrorMessage: detail => detail, offlineSale: () => ({}), finishSale: receipt => receipts.push(receipt), resetCart() { resets++; }, loadProducts() {}, loadSession() {},
+  });
+  vm.runInContext(compile(checkout), context);
+  await vm.runInContext('checkout()', context);
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].cash_session_id, 42);
+  assert.equal(posts[0].timeout, 15000);
+  assert.equal(receipts.length, 1);
+  assert.equal(resets, 1);
+  assert.equal(journal.journal_session, true);
+  assert.equal(context.session.id, -17);
+  context.session.id = 42;
+  context.payment = 'Mixte'; context.legs = { 'Crédit': 100 };
+  await vm.runInContext('checkout()', context);
+  assert.equal(posts[1].cash_session_id, 42);
+  assert.equal(receipts.length, 2);
+  context.session.id = -17;
+  for (const blocked of [null, { local_id: -99, server_id: 43 }]) {
+    journal.online_till = blocked;
+    await vm.runInContext('checkout()', context);
+    assert.equal(posts.length, 2);
+  }
+  journal.online_till = { local_id: -17, server_id: 42 };
+  failed = true;
+  await vm.runInContext('checkout()', context);
+  assert.equal(posts[2].client_id, posts[0].client_id);
+  assert.equal(receipts.length, 2);
+  assert.equal(resets, 2);
+  assert.equal(locals, 0);
+  assert.match(errors.at(-1), /crédit non confirmée/);
+  for (const state of [{ locked: true }, { checking: true }, { online: false }, { server_reachable: false }]) {
+    Object.assign(journal, snapshot, { checking: false }, state);
+    await vm.runInContext('checkout()', context);
+    assert.equal(posts.length, 3);
+    assert.equal(locals, 0);
+  }
+});

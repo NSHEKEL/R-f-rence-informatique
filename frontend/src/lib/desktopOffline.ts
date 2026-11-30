@@ -22,6 +22,7 @@ export interface JournalState {
   locked: boolean;
   checking: boolean;
   journal_session: boolean;
+  online_till?: { local_id: number; server_id: number } | null;
   pending: { id: string; kind: string; state: string; reference: string; reason: string; code?: string; message?: string }[];
   issue?: OfflineIssue | null;
   to_review?: { id: string; kind: string; state: string; reference: string; reason: string }[];

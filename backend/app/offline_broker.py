@@ -823,6 +823,7 @@ class OfflineBroker:
             servers = self.store.get(db, "servers", [])
             current = self.identity
             entries = []
+            pending_sessions = set()
             scopes = set()
             for server in servers:
                 scope = self.store.get(db, "server:" + server)["shop_id"]
@@ -831,6 +832,7 @@ class OfflineBroker:
                 scopes.add(scope)
                 for item in self.store.events(db, scope, pending=True):
                     event = item["envelope"]["event"]
+                    pending_sessions.add((scope, event.get("session_id")))
                     visible = current and current["scope"] == scope and current["user_id"] == event["user_id"]
                     entries.append({"id": event["id"], "kind": event["kind"], "state": item["state"],
                         "code": (item["result"] or {}).get("code", "sync_conflict") if visible else "",
@@ -838,6 +840,12 @@ class OfflineBroker:
                         "reference": event["payload"].get("snapshot", {}).get("reference", event["kind"]) if visible else "Opération conservée",
                         "reason": (item["result"] or {}).get("reason", "") if visible else ""})
             local = self.store.get(db, self._session_key()) if current else None
+            online_till = None
+            if current and local and self.online and self.server_reachable and not self.checking and not local.get("superseded") and not local.get("closed_at"):
+                mapped_id = local.get("server_session_id")
+                source = self.store.get(db, "cache:" + self._session_key() + ":/cash-sessions/current")
+                if isinstance(mapped_id, int) and mapped_id > 0 and source and source["id"] == mapped_id and not source.get("closed_at") and (current["scope"], local["uuid"]) not in pending_sessions and not self._till_issue(db):
+                    online_till = {"local_id": local["id"], "server_id": mapped_id}
             to_review = []
             for key in self.store.get(db, "legacy-index", []):
                 entry = self.store.get(db, key)
@@ -853,6 +861,7 @@ class OfflineBroker:
             issue = (self._till_issue(db) if current else None) or self.refusal
         return {"online": self.online, "server_reachable": self.server_reachable, "last_contact": self.network_last_contact, "revoked": self.network_revoked, "locked": current is None, "checking": self.checking,
                 "issue": issue,
+                "online_till": online_till,
                 "pending": entries, "to_review": to_review, "last_synced": self.last_synced, "journal_session": bool(local and not local.get("superseded") and (not local.get("closed_at") or not close or close["state"] != "applied"))}
 
     def sync(self, wait=False):

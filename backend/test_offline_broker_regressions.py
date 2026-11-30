@@ -9,6 +9,40 @@ from app.offline_broker import BrokerError, OfflineBroker
 
 @unittest.skipUnless(sys.platform == "win32", "Journal Windows / DPAPI")
 class OfflineBrokerRegressionTests(unittest.TestCase):
+    def test_online_till_requires_a_current_reconciled_mapping_without_pending_events(self):
+        with tempfile.TemporaryDirectory() as root:
+            broker = OfflineBroker(root)
+            device = broker.bootstrap()["device_id"]
+            broker.identity = {"scope": "shop", "server": "http://server", "user_id": 1}
+            broker.online = broker.server_reachable = True
+            session = {"id": -17, "uuid": "journal", "server_session_id": 42}
+            source = {"id": 42, "workstation": device}
+            with broker.store.connection() as db:
+                broker.store.put(db, "servers", ["http://server"])
+                broker.store.put(db, "server:http://server", {"shop_id": "shop"})
+                broker.store.put(db, "session:shop:1", session)
+                broker.store.put(db, "cache:session:shop:1:/cash-sessions/current", source)
+            with patch.object(broker, "_auth", return_value=({}, {}, {"vente_nouvelle", "caisse"})):
+                self.assertEqual(broker.state()["online_till"], {"local_id": -17, "server_id": 42})
+                self.assertTrue(broker.state()["journal_session"])
+                for local, current in [({"server_session_id": None}, {}), ({"superseded": True}, {}), ({"closed_at": "2026-01-01"}, {}), ({}, {"id": 43}), ({}, {"closed_at": "2026-01-01"}), ({}, {"workstation": "OTHER"})]:
+                    with self.subTest(local=local, current=current), broker.store.connection() as db:
+                        broker.store.put(db, "session:shop:1", {**session, **local})
+                        broker.store.put(db, "cache:session:shop:1:/cash-sessions/current", {**source, **current})
+                    self.assertIsNone(broker.state()["online_till"])
+                with broker.store.connection() as db:
+                    broker.store.put(db, "session:shop:1", session)
+                    broker.store.put(db, "cache:session:shop:1:/cash-sessions/current", source)
+                for attribute in ("online", "server_reachable", "checking"):
+                    previous = getattr(broker, attribute)
+                    setattr(broker, attribute, not previous)
+                    self.assertIsNone(broker.state()["online_till"])
+                    setattr(broker, attribute, previous)
+                with broker.store.connection() as db:
+                    broker.store.append(db, "shop", 1, "journal", "sale", {"snapshot": {"reference": "PENDING"}}, "grant")
+                self.assertIsNone(broker.state()["online_till"])
+                self.assertTrue(broker.state()["pending"])
+
     def test_local_credit_requires_server_without_opening_a_till(self):
         with tempfile.TemporaryDirectory() as root:
             broker = OfflineBroker(root)

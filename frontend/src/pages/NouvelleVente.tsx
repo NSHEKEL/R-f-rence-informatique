@@ -800,8 +800,11 @@ export default function NouvelleVente() {
           : undefined,
     };
     const credit = !gift && (payload.payment_method.toLowerCase().includes("crédit") || payload.payments?.some(leg => leg.method.toLowerCase().includes("crédit")));
+    const journal = desktopOffline.available() ? desktopOffline.state() : null;
+    const mappedCredit = credit && journal?.online && !journal.locked && !journal.checking && journal.server_reachable !== false && journal.online_till && (payload.cash_session_id === journal.online_till.local_id || payload.cash_session_id === journal.online_till.server_id) ? journal.online_till : null;
+    if (mappedCredit) payload.cash_session_id = mappedCredit.server_id;
     try {
-      if (desktopOffline.available() && (desktopOffline.state().journal_session || !desktopOffline.state().online || (!desktopOffline.state().locked && desktopOffline.state().server_reachable === false))) throw new Error("Journal provisoire");
+      if (journal && ((journal.journal_session && !mappedCredit) || !journal.online || (!journal.locked && journal.server_reachable === false))) throw new Error("Journal provisoire");
       const res = await api.post<Sale>("/sales", payload, { timeout: desktopOffline.available() && !credit ? 800 : 15000 });
       finishSale(res.data);
       resetCart();
@@ -818,7 +821,9 @@ export default function NouvelleVente() {
         return;
       }
       if (credit) {
-        setError("Vente à crédit non confirmée : validation du plafond par le serveur nécessaire. Conservez le panier et réessayez après reconnexion.");
+        setError(journal?.journal_session && !mappedCredit
+          ? "Vente à crédit non confirmée : reconnectez-vous et synchronisez cette caisse avec le serveur. Le panier est conservé."
+          : "Vente à crédit non confirmée : validation du plafond par le serveur nécessaire. Conservez le panier et réessayez après reconnexion.");
         return;
       }
       // No answer from the server: keep the ticket locally and print it.
