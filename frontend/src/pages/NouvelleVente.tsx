@@ -800,8 +800,8 @@ export default function NouvelleVente() {
           : undefined,
     };
     try {
-      if (desktopOffline.available() && (desktopOffline.state().journal_session || !desktopOffline.state().online)) throw new Error("Journal provisoire");
-      const res = await api.post<Sale>("/sales", payload, { timeout: 15000 });
+      if (desktopOffline.available() && (desktopOffline.state().journal_session || !desktopOffline.state().online || (!desktopOffline.state().locked && desktopOffline.state().server_reachable === false))) throw new Error("Journal provisoire");
+      const res = await api.post<Sale>("/sales", payload, { timeout: desktopOffline.available() ? 800 : 15000 });
       finishSale(res.data);
       resetCart();
       void Promise.allSettled([loadProducts(), loadSession()]);

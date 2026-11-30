@@ -89,8 +89,9 @@ api.interceptors.request.use((config) => {
     const method = (config.method || "get").toUpperCase();
     const cash = path.startsWith("/cash-sessions");
     const scan = method === "GET" && path.startsWith("/products/by-code/");
+    if (scan) config.timeout = 800;
     const cached = ["/auth/me", "/permissions/me", "/settings/company", "/settings/printing", "/settings/pos-display", "/categories", "/license"].includes(path);
-    if (!state.locked && ((cash && (state.journal_session || !state.online)) || ((cached || scan) && !state.online) || (path === "/accounting/expenses" && method === "POST" && !state.online))) {
+    if (!state.locked && ((cash && (state.journal_session || !state.online)) || (cached && !state.online) || (scan && (!state.online || state.server_reachable === false)) || (path === "/accounting/expenses" && method === "POST" && !state.online))) {
       config.headers["X-Easygest-Journal"] = "1";
       config.adapter = async () => ({ data: await desktopOffline.command("request", { method, path, data: typeof config.data === "string" ? JSON.parse(config.data) : config.data }), status: 200, statusText: "OK", headers: {}, config });
     }
@@ -109,16 +110,16 @@ api.interceptors.response.use(
     return response;
   },
   async (error) => {
-    if (desktopOffline.available() && error.config && (!error.response || [401, 403].includes(error.response.status)) && error.config.headers?.["X-Easygest-Journal"] !== "1") {
-      void desktopOffline.refresh(true).catch(() => {});
-    }
     if (desktopOffline.available() && !error.response && !desktopOffline.state().locked) {
       const path = error.config?.url || "";
       if (path.startsWith("/cash-sessions") || ((error.config?.method || "get").toLowerCase() === "get")) {
         const data = await desktopOffline.command("request", { method: (error.config?.method || "get").toUpperCase(), path, data: error.config?.data ? JSON.parse(error.config.data) : undefined });
-        await desktopOffline.refresh();
+        void desktopOffline.refresh().catch(() => {});
         return { data, status: 200, statusText: "OK", headers: {}, config: error.config };
       }
+    }
+    if (desktopOffline.available() && error.config && (error.response ? [401, 403].includes(error.response.status) : error.config.url !== "/sales") && error.config.headers?.["X-Easygest-Journal"] !== "1") {
+      void desktopOffline.refresh(true).catch(() => {});
     }
     if (error.response?.status === 401) {
       localStorage.removeItem("ri_token");

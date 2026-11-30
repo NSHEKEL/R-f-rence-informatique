@@ -39,6 +39,8 @@ const localHosts = new Set(["localhost", "127.0.0.1", "[::1]"]);
 let state: JournalState = { online: true, locked: true, checking: false, journal_session: false, pending: [], last_synced: null };
 let refreshGeneration = 0;
 let refreshing: Promise<JournalState> | null = null;
+let syncing: Promise<JournalState> | null = null;
+let sessionGeneration = 0;
 
 function remoteApi() {
   try {
@@ -90,8 +92,10 @@ export const desktopOffline = {
   },
   async command<T>(action: string, params: Record<string, unknown> = {}): Promise<T> {
     if (["login", "logout", "resume"].includes(action)) {
+      sessionGeneration += 1;
       refreshGeneration += 1;
       refreshing = null;
+      syncing = null;
     }
     if (!ready) throw new DesktopOfflineError(507, "Journal durable indisponible sur ce poste : vente hors ligne non validée");
     const response = await fetch("/api/local-offline/command", {
@@ -106,10 +110,23 @@ export const desktopOffline = {
     }
     return result as T;
   },
-  async refresh(sync = false) {
+  async refresh(sync = false): Promise<JournalState> {
+    if (sync) {
+      if (syncing) return syncing;
+      const session = sessionGeneration;
+      const pending = this.command<JournalState>("sync").then(() => {
+        if (session !== sessionGeneration) return state;
+        refreshing = null;
+        return this.refresh();
+      }).finally(() => {
+        if (syncing === pending) syncing = null;
+      });
+      syncing = pending;
+      return pending;
+    }
     if (refreshing) return refreshing;
     const generation = ++refreshGeneration;
-    const pending = this.command<JournalState>(sync ? "sync" : "state").then((next) => {
+    const pending = this.command<JournalState>("state").then((next) => {
       if (generation !== refreshGeneration) return state;
       state = next;
       window.dispatchEvent(new CustomEvent("ri:offline-state", { detail: next }));
@@ -145,7 +162,7 @@ export const desktopOffline = {
   },
   async sale(payload: unknown, snapshot: Sale) {
     const receipt = await this.command<Sale>("sale", { payload, snapshot });
-    await this.refresh();
+    void this.refresh().catch(() => {});
     window.dispatchEvent(new Event("ri:queue"));
     return receipt;
   },
