@@ -62,9 +62,10 @@ export class DesktopOfflineError extends Error {
 export async function initializeDesktopOffline(address?: () => string) {
   if (address) serverAddress = address;
   if (!["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname)) return;
+  local = true;
   try {
     const response = await fetch("/api/local-offline/bootstrap", { method: "POST", headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(1500) });
-    if (response.status === 404) return;
+    if (response.status === 404) { local = false; return; }
     local = true;
     const result = await response.json();
     unsupported = result.supported === false;
@@ -79,6 +80,7 @@ export async function initializeDesktopOffline(address?: () => string) {
 }
 
 export const desktopOffline = {
+  writesEnabled: false,
   available: () => ready && remoteApi(),
   local: () => local,
   state: () => state,

@@ -25,6 +25,9 @@ from .product_codes import catalogue_scanned_product
 from .schemas import CashMovementCreate, CashSessionClose, CashSessionDetail, CashSessionOpen, CashSessionOut, CashSessionZ, ExpenseCreate, ProductPackagingInput, SaleCreate
 from .units import base_quantity, cached_packaging, quote_line
 
+OFFLINE_OPERATIONS_ENABLED = False
+SERVER_UNAVAILABLE = "Serveur local indisponible — reconnexion automatique…"
+
 
 class BrokerError(Exception):
     def __init__(self, status, message, code=None, reason=None):
@@ -513,6 +516,8 @@ class OfflineBroker:
         return None
 
     def _open(self, db, claims, payload, source=None):
+        if not OFFLINE_OPERATIONS_ENABLED:
+            raise BrokerError(503, SERVER_UNAVAILABLE, "local_server_unavailable")
         self._require_local_till(db)
         data = CashSessionOpen.model_validate(payload)
         if not math.isfinite(data.opening_balance) or data.opening_balance < 0:
@@ -535,6 +540,8 @@ class OfflineBroker:
     def sale(self, payload, snapshot):
         with self.store.connection() as db:
             auth, claims, rights = self._auth(db, "vente_nouvelle")
+            if not OFFLINE_OPERATIONS_ENABLED:
+                raise BrokerError(503, SERVER_UNAVAILABLE, "local_server_unavailable")
             if "crédit" in (payload.get("payment_method") or "").lower() or any("crédit" in (leg.get("method") or "").lower() for leg in payload.get("payments") or []):
                 raise BrokerError(409, "Vente à crédit indisponible hors ligne : validation du plafond par le serveur nécessaire")
             self._require_local_till(db)
@@ -699,6 +706,10 @@ class OfflineBroker:
     def request(self, method, path, data=None):
         method = method.upper()
         path = path.split("?")[0]
+        if not OFFLINE_OPERATIONS_ENABLED and (method != "GET" or path.startswith(("/cash-sessions", "/products/by-code/"))):
+            with self.store.connection() as db:
+                self._auth(db)
+            raise BrokerError(503, SERVER_UNAVAILABLE, "local_server_unavailable")
         if method == "GET" and path.startswith("/products/by-code/"):
             with self.store.connection() as db:
                 _, claims, rights = self._auth(db, "vente_nouvelle")

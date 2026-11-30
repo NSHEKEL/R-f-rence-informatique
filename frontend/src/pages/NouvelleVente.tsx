@@ -45,7 +45,8 @@ import {
   WifiOff,
   X,
 } from "lucide-react";
-import api, { formatXOF, localApi } from "../api/client";
+import api, { formatXOF, getServerUrl, localApi } from "../api/client";
+import { createServerCheckout } from "../lib/serverCheckout";
 import PackagingQuantity from "../components/PackagingQuantity";
 import PosProductGrid from "../components/PosProductGrid";
 import SalePrintModal from "../components/SalePrintModal";
@@ -244,11 +245,16 @@ export default function NouvelleVente() {
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [session, setSession] = useState<CashSessionDetail | null>(null);
   const [tillLoaded, setTillLoaded] = useState(false);
+  const [sessionError, setSessionError] = useState("");
   const [dayClosed, setDayClosed] = useState(false);
 
   const [query, setQuery] = useState("");
   const [cart, setCart] = useState<CartLine[]>([]);
   const checkoutId = useRef("");
+  const checkoutScope = JSON.stringify([getServerUrl(), user?.id]);
+  const serverCheckout = useMemo(() => createServerCheckout(localStorage, checkoutScope), [checkoutScope]);
+  const [unconfirmed, setUnconfirmed] = useState(() => serverCheckout.hasPending());
+  useEffect(() => { setUnconfirmed(serverCheckout.hasPending()); }, [serverCheckout]);
   const [customerQuery, setCustomerQuery] = useState("");
   const [customer, setCustomer] = useState<Customer | null>(null);
   const [payment, setPayment] = useState(PAYMENTS[0]);
@@ -346,8 +352,9 @@ export default function NouvelleVente() {
       ]);
       setSession(current.data);
       setDayClosed(Boolean(today.data?.closed_at));
+      setSessionError("");
     } catch {
-      /* offline: keep selling with the last known state */
+      if (desktopOffline.writesEnabled === false && (desktopOffline.available() || desktopOffline.local())) setSessionError("Serveur local indisponible — reconnexion automatique… Ne rouvrez pas la caisse.");
     } finally {
       setTillLoaded(true);
     }
@@ -357,7 +364,7 @@ export default function NouvelleVente() {
     loadProducts().catch(() => undefined);
   }, [loadProducts, version]);
 
-  useEffect(() => { void loadSession(); }, [loadSession, sharedVersion]);
+  useEffect(() => { void loadSession(); }, [loadSession, sharedVersion, online]);
 
   useEffect(() => {
     let alive = true;
@@ -501,6 +508,7 @@ export default function NouvelleVente() {
         setProducts((rows) => rows.map((p) => p.id === target.id ? { ...target, scanned_code: undefined, scanned_label: undefined, packaging_id: undefined } : p));
       } catch (error) {
         if (axios.isAxiosError(error) && error.response?.status === 404) continue;
+        if (desktopOffline.writesEnabled === false && (desktopOffline.available() || desktopOffline.local())) throw new Error(axios.isAxiosError(error) && !error.response ? "Serveur local indisponible — reconnexion automatique…" : error instanceof Error ? error.message : "Lecture impossible");
         if (!cached || !axios.isAxiosError(error) || error.response) throw error;
         const alias = cached.barcodes?.find((b) => b.active && b.code.toLowerCase() === code.toLowerCase());
         target = { ...cached, scanned_code: code, scanned_label: alias?.label };
@@ -543,6 +551,9 @@ export default function NouvelleVente() {
       target = (await api.get<Product>(`/products/by-code/${encodeURIComponent(q)}`, { headers: { "X-Easygest-POS": "1" } })).data;
       setProducts((rows) => rows.map((p) => p.id === target.id ? { ...target, scanned_code: undefined, scanned_label: undefined, packaging_id: undefined } : p));
     } catch (error) {
+      if (desktopOffline.writesEnabled === false && (desktopOffline.available() || desktopOffline.local()) && (!axios.isAxiosError(error) || !error.response)) {
+        setError("Serveur local indisponible — reconnexion automatique…"); return;
+      }
       if (!axios.isAxiosError(error) || (error.response && error.response.status !== 404)) {
         setError("Lecture impossible, vérifiez la connexion"); return;
       }
@@ -748,10 +759,32 @@ export default function NouvelleVente() {
     if (!printing.receipt.auto_print || !printing.receipt.printer_name?.trim()) openDrawer();
   }
 
+  async function submitServerCheckout(payload?: SalePayload) {
+    setSaving(true);
+    setError("");
+    try {
+      const sale = await serverCheckout.send(payload, async (original) => (await api.post<Sale>("/sales", original, { timeout: 15000 })).data);
+      finishSale(sale);
+      resetCart();
+      void Promise.allSettled([loadProducts(), loadSession()]);
+    } catch (error) {
+      setError(axios.isAxiosError(error) && error.response
+        ? apiErrorMessage(error.response.data?.detail, "Vente non confirmée par le serveur.")
+        : "Serveur local indisponible — reconnexion automatique… Aucun reçu émis. Le panier est conservé ; réessayez pour rejouer uniquement le ticket original.");
+    } finally {
+      setUnconfirmed(serverCheckout.hasPending());
+      setSaving(false);
+    }
+  }
+
   async function checkout() {
     // A double Enter (or a scanner that sends two returns) must never open
     // two sales: while one encaissement is running, the next press is ignored.
     if (saving) return;
+    if (desktopOffline.writesEnabled === false && (desktopOffline.available() || desktopOffline.local()) && serverCheckout.hasPending()) {
+      await submitServerCheckout();
+      return;
+    }
     if (cart.length === 0) {
       setError("Le panier est vide.");
       return;
@@ -799,6 +832,10 @@ export default function NouvelleVente() {
               .map(([method, amount]) => ({ method, amount }))
           : undefined,
     };
+    if (desktopOffline.writesEnabled === false && (desktopOffline.available() || desktopOffline.local())) {
+      await submitServerCheckout(payload);
+      return;
+    }
     const credit = !gift && (payload.payment_method.toLowerCase().includes("crédit") || payload.payments?.some(leg => leg.method.toLowerCase().includes("crédit")));
     const journal = desktopOffline.available() ? desktopOffline.state() : null;
     const mappedCredit = credit && journal?.online && !journal.locked && !journal.checking && journal.server_reachable !== false && journal.online_till && (payload.cash_session_id === journal.online_till.local_id || payload.cash_session_id === journal.online_till.server_id) ? journal.online_till : null;
@@ -1103,17 +1140,17 @@ export default function NouvelleVente() {
       <div className="flex h-full items-center justify-center p-8">
         <div className="card max-w-md space-y-3 p-8 text-center">
           <h2 className="text-lg font-bold text-slate-900">
-            {dayClosed
+            {sessionError || (dayClosed
               ? "Votre caisse est fermée pour aujourd'hui"
-              : "Votre caisse n'est pas ouverte"}
+              : "Votre caisse n'est pas ouverte")}
           </h2>
           <p className="text-sm text-slate-500">
-            {dayClosed
+            {sessionError ? "La caisse sera relue automatiquement au retour du serveur." : dayClosed
               ? "La caisse ne se rouvre pas le même jour : les ventes reprendront à la prochaine ouverture."
               : "Ouvrez votre caisse pour enregistrer des ventes. L'ouverture se fait une seule fois par jour."}
           </p>
           <Link className="btn-primary inline-flex" to="/caisse">
-            {dayClosed ? "Voir ma caisse" : "Ouvrir ma caisse"}
+            {sessionError || dayClosed ? "Voir ma caisse" : "Ouvrir ma caisse"}
           </Link>
         </div>
       </div>
@@ -1158,6 +1195,10 @@ export default function NouvelleVente() {
         </Link>
       </div>
 
+      {unconfirmed && desktopOffline.available() && desktopOffline.writesEnabled === false && <div role="alert" className="bg-amber-50 px-5 py-3 text-sm text-amber-950">
+        Vente envoyée non confirmée : aucun autre encaissement avant confirmation. Le ticket original sera rejoué sans les modifications du panier ou du paiement ; le panier affiché sera vidé après confirmation.
+        <button className="btn ml-3" disabled={saving} onClick={() => void submitServerCheckout()}>Rejouer le ticket original</button>
+      </div>}
       {/* Barre d'actions rapides */}
       <div className="flex gap-2 overflow-x-auto border-b border-slate-200 bg-white px-4 py-1.5">
         {quickActions.map((action) => (

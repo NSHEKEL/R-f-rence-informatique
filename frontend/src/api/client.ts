@@ -92,7 +92,7 @@ api.interceptors.request.use((config) => {
     const posScan = scan && config.headers["X-Easygest-POS"] === "1";
     if (posScan) config.timeout = 800;
     const cached = ["/auth/me", "/permissions/me", "/settings/company", "/settings/printing", "/settings/pos-display", "/categories", "/license"].includes(path);
-    if (!state.locked && ((cash && (state.journal_session || !state.online)) || (cached && !state.online) || (scan && (!state.online || (posScan && state.server_reachable === false))) || (path === "/accounting/expenses" && method === "POST" && !state.online))) {
+    if (!state.locked && ((desktopOffline.writesEnabled !== false && ((cash && (state.journal_session || !state.online)) || (scan && (!state.online || (posScan && state.server_reachable === false))) || (path === "/accounting/expenses" && method === "POST" && !state.online))) || (cached && !state.online))) {
       config.headers["X-Easygest-Journal"] = "1";
       config.adapter = async () => ({ data: await desktopOffline.command("request", { method, path, data: typeof config.data === "string" ? JSON.parse(config.data) : config.data }), status: 200, statusText: "OK", headers: {}, config });
     }
@@ -111,6 +111,11 @@ api.interceptors.response.use(
     return response;
   },
   async (error) => {
+    if (desktopOffline.writesEnabled === false && (desktopOffline.available() || desktopOffline.local()) && !error.response) {
+      error.message = "Serveur local indisponible — reconnexion automatique…";
+      void desktopOffline.refresh(true).catch(() => {});
+      return Promise.reject(error);
+    }
     if (desktopOffline.available() && !error.response && !desktopOffline.state().locked) {
       const path = error.config?.url || "";
       if (path.startsWith("/cash-sessions") || ((error.config?.method || "get").toLowerCase() === "get")) {

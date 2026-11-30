@@ -1,5 +1,6 @@
 import { CloudOff, RefreshCw, Wifi, X } from "lucide-react";
 import { useNetwork } from "../context/NetworkContext";
+import { desktopOffline } from "../lib/desktopOffline";
 
 /** Connection state shown on every screen, with the offline ticket count. */
 export default function NetworkBanner() {
@@ -25,7 +26,7 @@ export default function NetworkBanner() {
       </div>}
       <div className={`flex items-center gap-2 text-xs font-medium ${online ? "text-emerald-700" : "text-amber-800"}`}>
         {online ? <Wifi size={13} /> : <CloudOff size={13} />}
-        {online ? "Connecté" : serverReachable ? "Serveur joignable — poste non autorisé" : "Hors ligne"}
+        {online ? "Connecté" : serverReachable ? "Serveur joignable — poste non autorisé" : desktopOffline.available() && desktopOffline.writesEnabled === false ? "Serveur local indisponible — reconnexion automatique…" : "Hors ligne"}
         {journal?.last_synced && pendingCount === 0 && <span>— Synchronisation terminée à {new Date(journal.last_synced).toLocaleTimeString("fr-FR")}</span>}
         {syncErrors.length > 0 && <span className="text-red-700">— Erreur de synchronisation</span>}
         {online && !justReconnected && pendingCount > 0 && <span>— {pendingCount} élément(s) en attente de synchronisation</span>}
@@ -37,7 +38,7 @@ export default function NetworkBanner() {
         <div className="flex items-center gap-3 rounded-xl bg-amber-100 px-4 py-3 text-sm font-semibold text-amber-900">
           <CloudOff size={18} />
           <span>
-            Hors ligne — stock possiblement non actualisé. Les opérations validées sont conservées sur ce poste jusqu'à leur confirmation par le serveur.
+            {desktopOffline.available() && desktopOffline.writesEnabled === false ? "Serveur local indisponible — reconnexion automatique… Aucun nouvel encaissement local. Le panier reste conservé." : "Hors ligne — stock possiblement non actualisé. Les opérations validées sont conservées sur ce poste jusqu'à leur confirmation par le serveur."}
           </span>
           {pendingCount > 0 && (
             <span className="ml-auto flex items-center gap-1.5 rounded-lg bg-amber-200 px-2.5 py-1 text-xs">

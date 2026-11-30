@@ -1,0 +1,130 @@
+import json
+import sqlite3
+import subprocess
+import tempfile
+import time
+import unittest
+import urllib.error
+import urllib.request
+import uuid
+from unittest.mock import patch
+
+from app.offline_broker import BrokerError, OfflineBroker
+import test_offline_workstation as workstation
+
+
+class ServerOnlyGateTests(unittest.TestCase):
+    def test_writes_and_till_scan_reads_never_reach_the_journal(self):
+        with tempfile.TemporaryDirectory() as root:
+            broker = OfflineBroker(root)
+            with patch.object(broker, "_auth", return_value=({}, {}, {"vente_nouvelle", "caisse"})), patch.object(broker.store, "append") as append, patch.object(broker, "_local_session") as adopt:
+                operations = [lambda: broker.sale({}, {}), lambda: broker._open(None, {}, {})]
+                for method, path in [("GET", "/products/by-code/SCAN"), ("GET", "/cash-sessions/current"), ("GET", "/cash-sessions/today"), ("POST", "/cash-sessions/open"), ("POST", "/cash-sessions/close"), ("POST", "/cash-sessions/movements"), ("POST", "/accounting/expenses")]:
+                    operations.append(lambda method=method, path=path: broker.request(method, path, {}))
+                for operation in operations:
+                    with self.assertRaises(BrokerError) as error:
+                        operation()
+                    self.assertEqual(error.exception.status, 503)
+                    self.assertEqual(error.exception.code, "local_server_unavailable")
+                append.assert_not_called()
+                adopt.assert_not_called()
+
+    def test_revoked_authorization_is_not_hidden_by_the_gate(self):
+        with tempfile.TemporaryDirectory() as root:
+            broker = OfflineBroker(root)
+            with patch.object(broker, "_auth", side_effect=BrokerError(403, "revoked")):
+                with self.assertRaises(BrokerError) as error:
+                    broker.sale({}, {})
+                self.assertEqual(error.exception.status, 403)
+
+
+class ServerOnlyWorkstationTests(unittest.TestCase):
+    setUp = workstation.WorkstationRestartTests.setUp
+    shutdown = workstation.WorkstationRestartTests.shutdown
+    stop = workstation.WorkstationRestartTests.stop
+    http = workstation.WorkstationRestartTests.http
+    command = workstation.WorkstationRestartTests.command
+
+    def start(self, role, legacy=False):
+        if role != "poste":
+            return workstation.WorkstationRestartTests.start(self, role)
+        launch = subprocess.Popen
+
+        def legacy_launch(args, **kwargs):
+            script = "import app.offline_broker as broker; broker.OFFLINE_OPERATIONS_ENABLED=" + str(legacy) + "; "
+            script += "import urllib.parse; original=broker.OfflineBroker._remote\n"
+            script += "def lan_only(self, server, *args, **kwargs):\n    if urllib.parse.urlparse(server).hostname not in {'127.0.0.1','localhost'}: raise ConnectionError('Internet disabled in test')\n    return original(self, server, *args, **kwargs)\n"
+            script += "broker.OfflineBroker._remote=lan_only\nimport uvicorn; uvicorn.run('app.main:app',host='127.0.0.1',port=" + str(self.ports[role]) + ",log_level='warning')"
+            return launch([args[0], "-c", script], **kwargs)
+
+        with patch("subprocess.Popen", side_effect=legacy_launch):
+            return workstation.WorkstationRestartTests.start(self, role)
+
+    def await_state(self, predicate):
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            state = self.command("state")
+            if predicate(state):
+                return state
+            time.sleep(0.2)
+        self.fail("Le worker ne reprend pas automatiquement : " + str(state))
+
+    def test_lan_outage_recovery_server_idempotence_and_existing_journal_sync(self):
+        self.start("server")
+        self.start("poste")
+        server = f"http://127.0.0.1:{self.ports['server']}"
+        token = self.http("server", "/auth/login", {"email": "admin", "password": "admin123"})["access_token"]
+        fingerprint = self.http("server", "/offline/identity", token=token)["fingerprint"]
+        self.command("login", server=server, email="admin", password="admin123", trusted_fingerprint=fingerprint)
+        device = self.http("poste", "/local-offline/bootstrap", {})["device_id"]
+        product = self.http("server", "/products", {"name": "LAN only", "sku": "LAN-ONLY", "quantity": 20, "sale_price": 100}, token)
+        request = urllib.request.Request(server + "/api/cash-sessions/open", data=json.dumps({"opening_balance": 170000}).encode(), headers={"Authorization": "Bearer " + token, "Content-Type": "application/json", "X-Workstation-Name": device})
+        with urllib.request.urlopen(request, timeout=35) as response:
+            till = json.load(response)
+        payload = {"client_id": str(uuid.uuid4()), "cash_session_id": till["id"], "payment_method": "Espèces", "items": [{"product_id": product["id"], "quantity": 1}]}
+        original = self.http("server", "/sales", payload, token)
+        replay = self.http("server", "/sales", payload, token)
+        self.assertEqual(original["id"], replay["id"])
+        self.assertTrue(self.command("sync", wait=True)["online"])
+        self.assertEqual(self.command("state")["pending"], [])
+        print("SERVER_ONLY_LAN_OK internet_transport_blocked=True connected=True sale=True same_client_id_replay_once=True", flush=True)
+
+        self.stop("server")
+        for action, params in [("sale", {"payload": payload, "snapshot": {}}), ("request", {"method": "POST", "path": "/cash-sessions/open", "data": {"opening_balance": 0}}), ("request", {"method": "GET", "path": "/products/by-code/LAN-ONLY"})]:
+            with self.assertRaises(urllib.error.HTTPError) as error:
+                self.command(action, **params)
+            self.assertEqual(error.exception.code, 503)
+            self.assertEqual(json.load(error.exception)["code"], "local_server_unavailable")
+        self.assertEqual(self.command("state")["pending"], [])
+        self.start("server")
+        self.await_state(lambda state: state["online"])
+        self.assertEqual(self.http("server", "/cash-sessions/current", token=token)["id"], till["id"])
+        self.http("server", "/sales", {**payload, "client_id": str(uuid.uuid4())}, token)
+        print("SERVER_ONLY_OUTAGE_OK local_events=0 auto_reconnected=True same_till=True new_sale=True", flush=True)
+
+        self.stop("poste")
+        self.start("poste", legacy=True)
+        self.command("resume")
+        self.command("catalogue", images=False)
+        self.stop("server")
+        current = self.command("request", method="GET", path="/cash-sessions/current")
+        legacy_id = str(uuid.uuid4())
+        self.command("sale", payload={**payload, "cash_session_id": current["id"], "client_id": legacy_id}, snapshot={"reference": "LEGACY", "total": 100})
+        before = self.command("state")["pending"]
+        self.assertEqual(len(before), 2)
+        self.stop("poste")
+        self.start("poste")
+        self.command("resume")
+        self.assertEqual([row["id"] for row in self.command("state")["pending"]], [row["id"] for row in before])
+        self.start("server")
+        self.await_state(lambda state: not state["pending"])
+        self.command("sync", wait=True)
+        self.assertEqual(self.command("state")["pending"], [])
+        with sqlite3.connect(self.root / "server" / "business.sqlite3") as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM sales WHERE client_id=?", (legacy_id,)).fetchone()[0], 1)
+        self.assertEqual(self.http("server", "/cash-sessions/current", token=token)["id"], till["id"])
+        print("SERVER_ONLY_LEGACY_OK pending_before=2 pending_after=0 legacy_sale_once=True original_till=True", flush=True)
+
+
+if __name__ == "__main__":
+    unittest.main()

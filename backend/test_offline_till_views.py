@@ -1,7 +1,7 @@
 import unittest
 from contextlib import nullcontext
 from datetime import datetime, timezone
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from app.offline_broker import BrokerError, OfflineBroker
 from app.schemas import CashSessionDetail, CashSessionZ
@@ -9,6 +9,9 @@ from app.schemas import CashSessionDetail, CashSessionZ
 
 class OfflineTillViewTests(unittest.TestCase):
     def setUp(self):
+        enabled = patch("app.offline_broker.OFFLINE_OPERATIONS_ENABLED", True)
+        enabled.start()
+        self.addCleanup(enabled.stop)
         self.broker = OfflineBroker.__new__(OfflineBroker)
         self.broker.identity = {"scope": "shop", "user_id": 1}
         self.broker.online = False

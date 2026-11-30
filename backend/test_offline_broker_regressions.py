@@ -9,6 +9,11 @@ from app.offline_broker import BrokerError, OfflineBroker
 
 @unittest.skipUnless(sys.platform == "win32", "Journal Windows / DPAPI")
 class OfflineBrokerRegressionTests(unittest.TestCase):
+    def setUp(self):
+        enabled = patch("app.offline_broker.OFFLINE_OPERATIONS_ENABLED", True)
+        enabled.start()
+        self.addCleanup(enabled.stop)
+
     def test_online_till_requires_a_current_reconciled_mapping_without_pending_events(self):
         with tempfile.TemporaryDirectory() as root:
             broker = OfflineBroker(root)
