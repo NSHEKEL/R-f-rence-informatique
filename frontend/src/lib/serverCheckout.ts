@@ -29,7 +29,7 @@ export function createServerCheckout(storage: AttemptStorage, scope: string) {
         return result;
       } catch (error) {
         const status = (error as { response?: { status?: number } }).response?.status;
-        if (status && status >= 400 && status < 500 && status !== 408) storage.removeItem(key);
+        if (status && status >= 400 && status < 500 && ![401, 403, 408].includes(status)) storage.removeItem(key);
         throw error;
       }
     },

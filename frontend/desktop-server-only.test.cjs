@@ -61,6 +61,16 @@ test('a definitive 409 packaging refusal frees the original so the corrected car
   await checkout.send(corrected, async body => { assert.equal(JSON.stringify(body), JSON.stringify(corrected)); return {}; });
 });
 
+test('authentication refusals after a lost response preserve the original for replay after login', async () => {
+  for (const status of [401, 403]) {
+    const checkout = helper.createServerCheckout(storage(), 'shop:cashier');
+    await assert.rejects(checkout.send(payload, async () => { throw Error('response lost'); }));
+    await assert.rejects(checkout.send(undefined, async () => { throw { response: { status } }; }));
+    assert.equal(checkout.hasPending(), true);
+    await checkout.send({ ...payload, client_id: 'changed' }, async body => { assert.equal(body.client_id, 'original'); return {}; });
+  }
+});
+
 test('desktop cash and scan always use LAN transport even with an active old journal; no fallback on outage', async () => {
   const commands = [], requests = [], refreshes = [], output = {};
   let down = false;
