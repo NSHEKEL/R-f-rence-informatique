@@ -497,7 +497,7 @@ export default function NouvelleVente() {
       const cached = products.find((p) => scanCodes(p).includes(code.toLowerCase()));
       let target: Product;
       try {
-        target = (await api.get<Product>(`/products/by-code/${encodeURIComponent(code)}`)).data;
+        target = (await api.get<Product>(`/products/by-code/${encodeURIComponent(code)}`, { headers: { "X-Easygest-POS": "1" } })).data;
         setProducts((rows) => rows.map((p) => p.id === target.id ? { ...target, scanned_code: undefined, scanned_label: undefined, packaging_id: undefined } : p));
       } catch (error) {
         if (axios.isAxiosError(error) && error.response?.status === 404) continue;
@@ -540,7 +540,7 @@ export default function NouvelleVente() {
     );
     let target = exact ?? filtered[0];
     try {
-      target = (await api.get<Product>(`/products/by-code/${encodeURIComponent(q)}`)).data;
+      target = (await api.get<Product>(`/products/by-code/${encodeURIComponent(q)}`, { headers: { "X-Easygest-POS": "1" } })).data;
       setProducts((rows) => rows.map((p) => p.id === target.id ? { ...target, scanned_code: undefined, scanned_label: undefined, packaging_id: undefined } : p));
     } catch (error) {
       if (!axios.isAxiosError(error) || (error.response && error.response.status !== 404)) {

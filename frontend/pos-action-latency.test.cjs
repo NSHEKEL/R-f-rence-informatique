@@ -93,7 +93,7 @@ function client({ state = snapshot, local = async () => ({ id: 7 }), refused, de
 
 test('online scan has an 800 ms budget and returns its cached product without awaiting refresh', async () => {
   const view = client();
-  assert.equal((await view.api.get('/products/by-code/SCAN')).data.id, 7);
+  assert.equal((await view.api.get('/products/by-code/SCAN', { headers: { 'X-Easygest-POS': '1' } })).data.id, 7);
   assert.equal(view.configs[0].timeout, 800);
   assert.equal(view.commands[0].action, 'request');
   assert.deepEqual(view.refreshes, [false]);
@@ -102,7 +102,7 @@ test('online scan has an 800 ms budget and returns its cached product without aw
 test('failed transport uses the local scan while hysteresis still reports online, without changing status', async () => {
   const state = { ...snapshot, server_reachable: false };
   const view = client({ state });
-  assert.equal((await view.api.get('/products/by-code/SCAN')).data.id, 7);
+  assert.equal((await view.api.get('/products/by-code/SCAN', { headers: { 'X-Easygest-POS': '1' } })).data.id, 7);
   assert.equal(view.configs.length, 0);
   assert.equal(state.online, true);
 });
@@ -168,4 +168,10 @@ test('a credit limit refusal later than 800 ms never produces a local receipt', 
   assert.equal(receipts.length, 0);
   assert.equal(resets, 0);
   assert.match(errors.at(-1), /crédit/);
+});
+
+test('product-form barcode requests do not inherit a POS deadline', async () => {
+  const view = client({ desktop: true, state: { ...snapshot, locked: true } });
+  await assert.rejects(view.api.get('/products/by-code/FORM'));
+  assert.equal(view.configs[0].timeout, 0);
 });
