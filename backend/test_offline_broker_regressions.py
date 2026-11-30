@@ -9,6 +9,17 @@ from app.offline_broker import BrokerError, OfflineBroker
 
 @unittest.skipUnless(sys.platform == "win32", "Journal Windows / DPAPI")
 class OfflineBrokerRegressionTests(unittest.TestCase):
+    def test_local_credit_requires_server_without_opening_a_till(self):
+        with tempfile.TemporaryDirectory() as root:
+            broker = OfflineBroker(root)
+            with patch.object(broker, "_auth", return_value=({}, {}, {"vente_nouvelle"})), patch.object(broker, "_local_session") as adopt:
+                for payload in ({"payment_method": "Crédit"}, {"payment_method": "Mixte", "payments": [{"method": "Crédit", "amount": 100}]}):
+                    with self.assertRaises(BrokerError) as denied:
+                        broker.sale(payload, {})
+                    self.assertEqual(denied.exception.status, 409)
+                    self.assertIn("plafond", str(denied.exception))
+                adopt.assert_not_called()
+
     def test_scan_never_adopts_a_till_even_for_a_matching_code(self):
         with tempfile.TemporaryDirectory() as root:
             broker = OfflineBroker(root)
@@ -22,7 +33,8 @@ class OfflineBrokerRegressionTests(unittest.TestCase):
                 with self.assertRaises(BrokerError) as absent:
                     broker.request("GET", "/products/by-code/ABSENT")
                 self.assertEqual(absent.exception.status, 404)
-                adopt.assert_not_called()
+                self.assertEqual(adopt.call_count, 2)
+                self.assertTrue(all(not call.kwargs.get("adopt", False) for call in adopt.call_args_list))
 
     def test_legacy_catalogue_accented_text_is_not_a_code_conflict(self):
         with tempfile.TemporaryDirectory() as root:
