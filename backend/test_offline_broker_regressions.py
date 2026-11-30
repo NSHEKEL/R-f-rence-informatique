@@ -9,6 +9,21 @@ from app.offline_broker import BrokerError, OfflineBroker
 
 @unittest.skipUnless(sys.platform == "win32", "Journal Windows / DPAPI")
 class OfflineBrokerRegressionTests(unittest.TestCase):
+    def test_scan_never_adopts_a_till_even_for_a_matching_code(self):
+        with tempfile.TemporaryDirectory() as root:
+            broker = OfflineBroker(root)
+            broker.identity = {"scope": "shop", "server": "http://server", "user_id": 1}
+            claims, rights = {"iss": "shop", "sub": "1"}, {"caisse", "vente_nouvelle"}
+            with broker.store.connection() as db:
+                broker.store.put(db, "active-catalogue:test", "catalogue:shop:1:True")
+                broker.store.put(db, "catalogue:shop:1:True", {"payload": {"products": [{"id": 1, "name": "Article", "sku": "SCAN", "active": True, "packagings": []}]}, "at": 0})
+            with patch.object(broker, "_auth", return_value=({}, claims, rights)), patch.object(broker, "_local_session", return_value={"id": -1}) as adopt, patch.object(broker, "_session_key", return_value="test"):
+                self.assertEqual(broker.request("GET", "/products/by-code/SCAN")["id"], 1)
+                with self.assertRaises(BrokerError) as absent:
+                    broker.request("GET", "/products/by-code/ABSENT")
+                self.assertEqual(absent.exception.status, 404)
+                adopt.assert_not_called()
+
     def test_legacy_catalogue_accented_text_is_not_a_code_conflict(self):
         with tempfile.TemporaryDirectory() as root:
             broker = OfflineBroker(root)

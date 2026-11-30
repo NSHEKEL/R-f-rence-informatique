@@ -704,8 +704,6 @@ class OfflineBroker:
                 _, claims, rights = self._auth(db, "vente_nouvelle")
                 if "caisse" not in rights:
                     raise BrokerError(403, "Consultation de caisse non autorisée")
-                if self._local_session(db, claims, adopt=True) is None:
-                    raise BrokerError(409, "Ouvrez votre caisse provisoire")
             value = urllib.parse.unquote(path.removeprefix("/products/by-code/")).strip()
             catalogue = self.catalogue(cached_only=True)
             try:
