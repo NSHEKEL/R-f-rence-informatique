@@ -88,9 +88,10 @@ api.interceptors.request.use(async (config) => {
     const path = (config.url || "").split("?")[0];
     const method = (config.method || "get").toUpperCase();
     if (desktopOffline.writesEnabled === false && method === "POST" && path === "/cash-sessions/close") {
-      const current = await desktopOffline.refresh();
-      if (current.pending.length) {
-        const message = "Des opérations locales restent à rapprocher. Clôture bloquée : attendez leur synchronisation ou faites vérifier le journal par un administrateur. Ne ressaisissez pas ces opérations.";
+      const payload = typeof config.data === "string" ? JSON.parse(config.data) : config.data;
+      const current = await desktopOffline.command<{ pending: number }>("closure_check", { cash_session_id: payload?.cash_session_id });
+      if (current.pending) {
+        const message = "Des opérations locales de cette caisse restent à rapprocher. Clôture bloquée : attendez leur synchronisation ou faites vérifier le journal par un administrateur. Ne ressaisissez pas ces opérations.";
         throw new axios.AxiosError(message, "ERR_BAD_REQUEST", config, undefined, { status: 409, statusText: "Conflict", data: { detail: message, code: "local_pending_before_close" }, headers: {}, config });
       }
     }

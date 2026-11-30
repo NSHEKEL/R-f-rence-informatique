@@ -14,6 +14,25 @@ import test_offline_workstation as workstation
 
 
 class ServerOnlyGateTests(unittest.TestCase):
+    def test_closure_counts_only_signed_pending_events_for_the_requested_till(self):
+        with tempfile.TemporaryDirectory() as root:
+            broker = OfflineBroker(root)
+            broker.bootstrap()
+            broker.identity = {"scope": "shop", "user_id": 1, "server": "http://server"}
+            with broker.store.connection() as db:
+                broker.store.append(db, "shop", 1, "current", "open", {"source_session_id": 42}, "grant", "open-current")
+                broker.store.append(db, "shop", 1, "current", "sale", {}, "grant", "sale-current")
+                broker.store.append(db, "shop", 2, "other-user", "open", {"source_session_id": 43}, "grant", "other-user")
+                broker.store.append(db, "other-shop", 1, "other-shop", "open", {"source_session_id": 42}, "grant", "other-shop")
+                broker.store.put(db, "legacy-index", ["legacy"])
+                broker.store.put(db, "legacy", {"scope": "http://server:1", "payload": {"cash_session_id": 42}})
+            self.assertEqual(broker.closure_check(42), {"pending": 2})
+            self.assertEqual(broker.closure_check(43), {"pending": 1})
+            self.assertEqual(broker.closure_check(44), {"pending": 0})
+            with broker.store.connection() as db:
+                db.execute("UPDATE events SET state='applied' WHERE id IN ('open-current','sale-current')")
+            self.assertEqual(broker.closure_check(42), {"pending": 0})
+
     def test_writes_and_till_scan_reads_never_reach_the_journal(self):
         with tempfile.TemporaryDirectory() as root:
             broker = OfflineBroker(root)

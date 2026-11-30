@@ -703,6 +703,36 @@ class OfflineBroker:
             return [{**row, "amount": None} for row in cached]
         return self._z_report(cached, [requested]) if parts[2] == "z" else cached
 
+    def closure_check(self, cash_session_id):
+        if not isinstance(cash_session_id, int) or isinstance(cash_session_id, bool) or cash_session_id <= 0:
+            raise BrokerError(400, "Caisse serveur invalide")
+        with self.store.connection() as db:
+            pinned = self.store.get(db, "server:" + self.network_server) if self.network_server else None
+            scope = self.identity["scope"] if self.identity else (pinned or {}).get("shop_id")
+            if not scope:
+                return {"pending": 0}
+            entries = self.store.events(db, scope)
+            mappings = {}
+            for item in entries:
+                event = item["envelope"]["event"]
+                target = (item["result"] or {}).get("cash_session_id") or (event["payload"].get("source_session_id") if event["kind"] == "open" else None)
+                if target:
+                    mappings[event["session_id"]] = target
+            pending = 0
+            for item in entries:
+                if item["state"] in {"applied", "reviewed"}:
+                    continue
+                event = item["envelope"]["event"]
+                key = "session:" + scope + ":" + str(event["user_id"])
+                current = self.store.get(db, key)
+                local = current if current and current["uuid"] == event["session_id"] else self.store.get(db, "session-archive:" + key + ":" + event["session_id"])
+                target = mappings.get(event["session_id"]) or (local or {}).get("server_session_id") or (local or {}).get("baseline", {}).get("id")
+                if target is None and local and not local.get("superseded"):
+                    source = self.store.get(db, "cache:" + key + ":/cash-sessions/current")
+                    target = (source or {}).get("id")
+                pending += int(target == cash_session_id)
+            return {"pending": pending}
+
     def request(self, method, path, data=None):
         method = method.upper()
         path = path.split("?")[0]

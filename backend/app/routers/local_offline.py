@@ -84,7 +84,7 @@ def command(payload: Command, request: Request, x_easygest_offline: str = Header
     local_only(request)
     if not secrets.compare_digest(x_easygest_offline, NONCE):
         raise HTTPException(403, "Session locale invalide")
-    actions = {"login", "logout", "state", "sync", "catalogue", "remember", "request", "sale", "account", "resume", "import_legacy"}
+    actions = {"login", "logout", "state", "sync", "catalogue", "remember", "request", "sale", "account", "resume", "import_legacy", "closure_check"}
     if payload.action not in actions:
         raise HTTPException(400, "Commande locale inconnue")
     if len(canonical(payload.params)) > 24_000_000:
