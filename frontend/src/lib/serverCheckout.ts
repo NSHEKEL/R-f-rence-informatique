@@ -29,8 +29,11 @@ export function createServerCheckout<Draft = unknown>(storage: AttemptStorage, s
         storage.removeItem(key);
         return result;
       } catch (error) {
-        const status = (error as { response?: { status?: number } }).response?.status;
-        if (status && status >= 400 && status < 500 && ![401, 403, 408].includes(status) && recovery) {
+        const response = (error as { response?: { status?: number; data?: { detail?: unknown; code?: string } } }).response;
+        const status = response?.status;
+        const actionRefused = status === 403 && typeof response?.data?.detail === "string" &&
+          response.data.detail !== "Compte désactivé" && response.data.code !== "workstation_not_authorized";
+        if (status && status >= 400 && status < 500 && (actionRefused || ![401, 403, 408, 425, 429].includes(status)) && recovery) {
           await recovery.restore(original.payload, original.draft);
           storage.removeItem(key);
         }
