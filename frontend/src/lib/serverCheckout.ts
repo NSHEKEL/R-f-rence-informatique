@@ -31,8 +31,10 @@ export function createServerCheckout<Draft = unknown>(storage: AttemptStorage, s
       } catch (error) {
         const response = (error as { response?: { status?: number; data?: { detail?: unknown; code?: string } } }).response;
         const status = response?.status;
-        const actionRefused = status === 403 && typeof response?.data?.detail === "string" &&
-          response.data.detail !== "Compte désactivé" && response.data.code !== "workstation_not_authorized";
+        const actionRefused = status === 403 && [
+          "Vous n'avez pas le droit de modifier le prix de vente",
+          "Vous n'avez pas le droit d'enregistrer une vente cadeau",
+        ].includes(String(response?.data?.detail));
         if (status && status >= 400 && status < 500 && (actionRefused || ![401, 403, 408, 425, 429].includes(status)) && recovery) {
           await recovery.restore(original.payload, original.draft);
           storage.removeItem(key);
