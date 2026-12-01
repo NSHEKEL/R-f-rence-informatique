@@ -9,6 +9,7 @@ import {
 import api from "../api/client";
 import { useAuth } from "./AuthContext";
 import { useNetwork } from "./NetworkContext";
+import { createBackoffPoll } from "../lib/backoffPoll";
 
 /** How fast a change made on another workstation shows up here. */
 const POLL_INTERVAL_MS = 4000;
@@ -24,7 +25,7 @@ const SyncContext = createContext<SyncContextValue>({ version: 0, catalogueVersi
 
 export function SyncProvider({ children }: { children: ReactNode }) {
   const { user } = useAuth();
-  const { online } = useNetwork();
+  const { pollingAllowed } = useNetwork();
   const [version, setVersion] = useState(0);
   const [catalogueVersion, setCatalogueVersion] = useState(0);
   const [productIds, setProductIds] = useState<number[] | null>(null);
@@ -38,42 +39,33 @@ export function SyncProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
-    if (!user || !online) return;
+    if (!user?.id || !pollingAllowed) return;
     let cancelled = false;
-    let polling = false;
+    let catalogueTurn = true;
 
-    const poll = async () => {
-      if (polling) return;
-      polling = true;
-      try {
-        const [res, catalogue] = await Promise.all([
-          api.get<{ version: number }>("/sync/version"),
-          api.get<{ version: number; product_ids?: number[] | null }>(`/sync/version?scope=catalogue&since=${catalogueCursor.current}`),
-        ]);
-        if (!cancelled) {
-          setVersion(res.data.version);
-          if (catalogue.data.version !== catalogueCursor.current) {
-            setProductIds(catalogue.data.product_ids ?? null);
-            catalogueCursor.current = catalogue.data.version;
-            setCatalogueVersion(catalogue.data.version);
-          }
+    const reader = createBackoffPoll(async () => {
+      const catalogueRequest = catalogueTurn;
+      const res = await api.get<{ version: number; product_ids?: number[] | null }>(catalogueRequest ? `/sync/version?scope=catalogue&since=${catalogueCursor.current}` : "/sync/version");
+      catalogueTurn = !catalogueTurn;
+      if (!cancelled) {
+        if (!catalogueRequest) setVersion(res.data.version);
+        if (catalogueRequest && res.data.version !== catalogueCursor.current) {
+          setProductIds(res.data.product_ids ?? null);
+          catalogueCursor.current = res.data.version;
+          setCatalogueVersion(res.data.version);
         }
-      } catch {
-        /* offline: the network banner already tells the cashier */
-      } finally {
-        polling = false;
       }
-    };
+    }, POLL_INTERVAL_MS);
+    const poll = () => void reader.refresh();
 
     poll();
     window.addEventListener("ri:synced", poll);
-    const timer = window.setInterval(poll, POLL_INTERVAL_MS);
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
+      reader.stop();
       window.removeEventListener("ri:synced", poll);
     };
-  }, [user, online]);
+  }, [user?.id, pollingAllowed]);
 
   return (
     <SyncContext.Provider value={{ version: version + localVersion, catalogueVersion, productIds }}>{children}</SyncContext.Provider>

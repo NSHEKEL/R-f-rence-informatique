@@ -2,13 +2,23 @@ import axios from "axios";
 import api from "../api/client";
 import type { Product } from "../types";
 
-export async function lookupPosCode(code: string): Promise<Product> {
+const lookups = new Map<string, Promise<Product>>();
+
+export function lookupPosCode(code: string): Promise<Product> {
+  const pending = lookups.get(code);
+  if (pending) return pending;
+  const request = lookup(code).finally(() => { if (lookups.get(code) === request) lookups.delete(code); });
+  lookups.set(code, request);
+  return request;
+}
+
+async function lookup(code: string): Promise<Product> {
   for (let attempt = 0; ; attempt++) {
     try {
-      return (await api.get<Product>(`/products/by-code/${encodeURIComponent(code)}`, { timeout: 10000, headers: { "X-Easygest-POS": "1" } })).data;
+      return (await api.get<Product>(`/products/by-code/${encodeURIComponent(code)}`, { timeout: 1500, headers: { "X-Easygest-POS": "1" } })).data;
     } catch (error) {
       const status = axios.isAxiosError(error) ? error.response?.status : undefined;
-      if (attempt >= 2 || !axios.isAxiosError(error) || (status && status < 500)) throw error;
+      if (attempt >= 1 || !axios.isAxiosError(error) || (status && status < 500)) throw error;
       await new Promise((resolve) => window.setTimeout(resolve, 200 * (attempt + 1)));
     }
   }

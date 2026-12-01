@@ -962,7 +962,7 @@ class OfflineBroker:
                     entries.append(ticket)
             close = db.execute("SELECT state FROM events WHERE id=?", (local.get("closing_event_id"),)).fetchone() if local and local.get("closed_at") else None
             issue = (self._till_issue(db) if current else None) or self.refusal
-        return {"online": self.online, "server_reachable": self.server_reachable, "last_contact": self.network_last_contact, "revoked": self.network_revoked, "network_outage": self.network_failures >= 3 and self.network_failure_since is not None and time.monotonic() - self.network_failure_since >= 15, "locked": current is None, "checking": self.checking,
+        return {"online": self.online, "server_reachable": self.server_reachable, "last_contact": self.network_last_contact, "revoked": self.network_revoked, "probe_failed": self.network_failures > 0, "network_outage": self.network_failures >= 3 and self.network_failure_since is not None and time.monotonic() - self.network_failure_since >= 15, "locked": current is None, "checking": self.checking,
                 "issue": issue,
                 "online_till": online_till,
                 "pending": entries, "to_review": to_review, "last_synced": self.last_synced, "journal_session": bool(local and not local.get("superseded") and (not local.get("closed_at") or not close or close["state"] != "applied"))}
@@ -979,7 +979,7 @@ class OfflineBroker:
             for server in servers:
                 try:
                     started = time.monotonic()
-                    health = self._remote(server, "/health", timeout=2 if OFFLINE_OPERATIONS_ENABLED else 10)
+                    health = self._remote(server, "/health", timeout=2 if OFFLINE_OPERATIONS_ENABLED else 12)
                     self._network_result(server, generation, "reachable")
                 except ConnectionError as error:
                     self._network_result(server, generation, "unreachable", error=getattr(error, "kind", "transport"), duration_ms=(time.monotonic() - started) * 1000)
@@ -1062,7 +1062,7 @@ class OfflineBroker:
                 elif server == self.network_server and self.network_token:
                     token = self.network_token
                     try:
-                        self._remote(server, "/auth/me", token=token, timeout=5 if OFFLINE_OPERATIONS_ENABLED else 10)
+                        self._remote(server, "/auth/me", token=token, timeout=5 if OFFLINE_OPERATIONS_ENABLED else 12)
                         self._network_result(server, generation, "authenticated", duration_ms=(time.monotonic() - started) * 1000)
                     except BrokerError as error:
                         if error.status in {401, 403} and generation == self.network_generation and token == self.network_token:

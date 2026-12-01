@@ -101,7 +101,7 @@ api.interceptors.request.use(async (config) => {
     const cash = path.startsWith("/cash-sessions");
     const scan = method === "GET" && path.startsWith("/products/by-code/");
     const posScan = scan && config.headers["X-Easygest-POS"] === "1";
-    if (posScan) config.timeout = desktopOffline.writesEnabled === false ? 10000 : 800;
+    if (posScan) config.timeout = desktopOffline.writesEnabled === false ? 1500 : 800;
     const cached = ["/auth/me", "/permissions/me", "/settings/company", "/settings/printing", "/settings/pos-display", "/categories", "/license"].includes(path);
     if (desktopOffline.writesEnabled !== false && !state.locked && (((cash && (state.journal_session || !state.online)) || (scan && (!state.online || (posScan && state.server_reachable === false))) || (path === "/accounting/expenses" && method === "POST" && !state.online)) || (cached && !state.online))) {
       config.headers["X-Easygest-Journal"] = "1";

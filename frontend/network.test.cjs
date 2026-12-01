@@ -95,7 +95,7 @@ test("product conflict errors and counts follow the queue and clear after correc
   }, { window: { setTimeout() {}, setInterval() {}, clearInterval() {}, addEventListener: (name, fn) => { listeners[name] = fn; }, removeEventListener() {}, dispatchEvent() {} }, Event: class {} });
   const provider = code.NetworkProvider({ children: null }); effects.forEach((fn) => fn());
   await provider.value.refresh();
-  assert.match(states[6][0], /CONFLICT.*existe déjà/); assert.equal(states[4], 1);
+  assert.match(states[7][0], /CONFLICT.*existe déjà/); assert.equal(states[5], 1);
   products = []; listeners["ri:queue"]();
-  assert.equal(states[6].length, 0); assert.equal(states[4], 0);
+  assert.equal(states[7].length, 0); assert.equal(states[5], 0);
 });

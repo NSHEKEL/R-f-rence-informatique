@@ -107,7 +107,7 @@ class NetworkAuthorityTests(unittest.TestCase):
         broker.sync(wait=True)
         self.assertTrue(broker.online)
         self.assertIsNone(broker.identity)
-        broker._remote.assert_any_call("http://lan", "/auth/me", token="online-only-token", timeout=10)
+        broker._remote.assert_any_call("http://lan", "/auth/me", token="online-only-token", timeout=12)
         broker._remote.side_effect = [{"status": "ok", "app": "EasyGest"}, BrokerError(403, "account disabled")]
         self.assertTrue(broker.sync(wait=True)["revoked"])
         self.assertIsNone(broker.network_token)

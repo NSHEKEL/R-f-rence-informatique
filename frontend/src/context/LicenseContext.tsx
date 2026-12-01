@@ -3,10 +3,12 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
 import api from "../api/client";
+import { useNetwork } from "./NetworkContext";
 
 export interface LicenseFeature {
   code: string;
@@ -51,27 +53,33 @@ interface LicenseContextValue {
 const LicenseContext = createContext<LicenseContextValue | undefined>(undefined);
 
 export function LicenseProvider({ children }: { children: ReactNode }) {
+  const { pollingAllowed } = useNetwork();
+  const reading = useRef(false);
   const [license, setLicense] = useState<LicenseStatus | null>(null);
   const [loading, setLoading] = useState(true);
 
   const refresh = useCallback(async () => {
+    if (reading.current) return;
+    reading.current = true;
     try {
       const res = await api.get<LicenseStatus>("/license");
       setLicense(res.data);
     } catch {
       setLicense(null);
     } finally {
+      reading.current = false;
       setLoading(false);
     }
   }, []);
 
   useEffect(() => {
+    if (!pollingAllowed) return;
     void refresh();
     const timer = window.setInterval(() => {
       if (document.visibilityState === "visible") void refresh();
     }, 120_000);
     return () => window.clearInterval(timer);
-  }, [refresh]);
+  }, [refresh, pollingAllowed]);
 
   const hasFeature = useCallback(
     (code: string) => {

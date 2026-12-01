@@ -10,6 +10,7 @@ import type { User } from "../types";
 import { authDenied, clearAuthCache, readAuthCache, writeAuthCache } from "../lib/authCache";
 import { desktopOffline, type DesktopAccount } from "../lib/desktopOffline";
 import { getServerUrl } from "../api/client";
+import { useNetwork } from "./NetworkContext";
 
 interface AuthContextValue {
   user: User | null;
@@ -31,6 +32,7 @@ interface AuthContextValue {
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
+  const { pollingAllowed } = useNetwork();
   const [user, setUser] = useState<User | null>(null);
   const [rights, setRights] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
@@ -131,7 +133,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const validated = () => {
       const token = localStorage.getItem("ri_token");
       const cached = token ? readAuthCache(token) : null;
-      if (cached) { setUser(cached.user); setRights(cached.rights); }
+      if (cached) {
+        setUser((old) => JSON.stringify(old) === JSON.stringify(cached.user) ? old : cached.user);
+        setRights((old) => JSON.stringify(old) === JSON.stringify(cached.rights) ? old : cached.rights);
+      }
     };
     const denied = () => { setUser(null); setRights([]); };
     window.addEventListener("ri:account-validated", validated);
@@ -140,9 +145,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
-    if (!user) return;
-    const refresh = () => {
-      if (document.visibilityState === "visible") void loadRights();
+    if (!user?.id || !pollingAllowed) return;
+    let reading = false;
+    const refresh = async () => {
+      if (reading || document.visibilityState !== "visible") return;
+      reading = true;
+      try { await loadRights(); } finally { reading = false; }
     };
     const timer = window.setInterval(refresh, 60_000);
     document.addEventListener("visibilitychange", refresh);
@@ -150,7 +158,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", refresh);
     };
-  }, [user]);
+  }, [user?.id, pollingAllowed]);
 
   async function login(email: string, password: string) {
     if (desktopOffline.available()) {

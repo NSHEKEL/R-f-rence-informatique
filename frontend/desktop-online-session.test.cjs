@@ -19,6 +19,7 @@ function authSession(failure) {
   vm.runInNewContext(compile(source('context/AuthContext.tsx')), {
     exports: output, localStorage, Event, window: { location: { origin: 'http://localhost' }, dispatchEvent: event => handlers[event.type]?.(), addEventListener: (name, fn) => { handlers[name] = fn; }, removeEventListener() {}, prompt() { assert.fail('No offline preparation'); }, alert() { assert.fail('No offline recovery prompt'); } },
     require: name => name === 'react' ? react : name === 'react/jsx-runtime' ? { jsx: (_type, props) => { value = props.value; } }
+      : name === './NetworkContext' ? { useNetwork: () => ({ pollingAllowed: true }) }
       : name === '../api/client' ? { __esModule: true, getServerUrl: () => 'http://lan', default: { get: async path => { if (failure) throw failure; return { data: path === '/auth/me' ? account : { allowed: ['vente_nouvelle'] } }; } } }
       : name === '../lib/authCache' ? { authDenied: e => [401, 403].includes(e.response?.status), clearAuthCache: () => disk.delete('ri_auth_cache'), readAuthCache: () => JSON.parse(disk.get('ri_auth_cache') || 'null'), writeAuthCache() {} }
       : { desktopOffline: { writesEnabled: false, available: () => true, local: () => true, state: () => ({ locked: true, revoked: false }), command: async action => { commands.push(action); if (action !== 'connect') assert.fail(`Unexpected local authentication: ${action}`); }, recoverLocal: async () => {} } },
@@ -79,7 +80,7 @@ test('cached broker authentication is never an API adapter; slow LAN budgets are
     require: name => name === 'axios' ? { __esModule: true, default: transport } : { desktopOffline: { writesEnabled: false, available: () => true, state: () => ({ online: false, locked: false, network_outage: outage }), command: async (action, params) => { commands.push({ action, params }); }, refresh: async () => ({}) } },
   });
   for (const path of ['/auth/me', '/permissions/me', '/products/by-code/SCAN']) await output.default.get(path, { headers: { 'X-Easygest-POS': '1' } });
-  assert.ok(requests.every(config => config.timeout === 10000));
+  assert.ok(requests.every(config => config.timeout === (config.url.startsWith('/products/by-code/') ? 1500 : 10000)));
   assert.ok(commands.every(entry => entry.action !== 'request'));
   for (failure of ['network', 'timeout', 503]) {
     await assert.rejects(output.default.get('/auth/me'), error => { if (typeof failure !== 'number') assert.doesNotMatch(error.message, /indisponible/); return true; });

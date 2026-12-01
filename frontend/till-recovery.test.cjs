@@ -37,7 +37,7 @@ test('startup recovery cannot restore an account after its token was replaced or
   const native = { desktopOffline: { available: () => false, local: () => true, recoverLocal: () => recovery } };
   const exports = {};
   vm.runInNewContext(ts.transpileModule(readFileSync(`${__dirname}/src/context/AuthContext.tsx`, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText, {
-    exports, localStorage: { getItem: () => token }, window: {}, require: path => path === 'react' ? react : path === 'react/jsx-runtime' ? { jsx() {} } : path === '../api/client' ? { __esModule: true, default: api } : path === '../lib/desktopOffline' ? native : { readAuthCache() {}, authDenied: () => false },
+    exports, localStorage: { getItem: () => token }, window: {}, require: path => path === './NetworkContext' ? { useNetwork: () => ({ pollingAllowed: true }) } : path === 'react' ? react : path === 'react/jsx-runtime' ? { jsx() {} } : path === '../api/client' ? { __esModule: true, default: api } : path === '../lib/desktopOffline' ? native : { readAuthCache() {}, authDenied: () => false },
   });
   exports.AuthProvider({ children: null });
   effects[0]();

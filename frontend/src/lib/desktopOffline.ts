@@ -19,6 +19,7 @@ export interface JournalState {
   online: boolean;
   server_reachable?: boolean;
   network_outage?: boolean;
+  probe_failed?: boolean;
   last_contact?: string | null;
   locked: boolean;
   checking: boolean;

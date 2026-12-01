@@ -148,7 +148,7 @@ class ServerOnlyWorkstationTests(unittest.TestCase):
         print("SERVER_ONLY_LAN_OK internet_transport_blocked=True connected=True sale=True same_client_id_replay_once=True", flush=True)
 
         delay_file = self.root / "server" / "delay.json"
-        for seconds in (3, 8):
+        for seconds in (3, 8, 10):
             delay_file.write_text(json.dumps({"/api/health": seconds, "/api/auth/me": seconds}))
             started = time.monotonic()
             state = self.command("sync", wait=True)

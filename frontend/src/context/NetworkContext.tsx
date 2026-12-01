@@ -27,6 +27,7 @@ const RECONNECT_BANNER_MS = 6000;
 
 interface NetworkContextValue {
   online: boolean;
+  pollingAllowed: boolean;
   serverReachable: boolean;
   workstationStatus: string;
   lastContact: string | null;
@@ -47,6 +48,7 @@ const NetworkContext = createContext<NetworkContextValue | undefined>(
 
 export function NetworkProvider({ children }: { children: ReactNode }) {
   const [online, setOnline] = useState(true);
+  const [pollingAllowed, setPollingAllowed] = useState(true);
   const [serverReachable, setServerReachable] = useState(false);
   const [workstationStatus, setWorkstationStatus] = useState("");
   const [lastContact, setLastContact] = useState<string | null>(null);
@@ -57,10 +59,13 @@ export function NetworkProvider({ children }: { children: ReactNode }) {
   const [rejected, setRejected] = useState<RejectedSale[]>(rejectedSales());
   const wasOnline = useRef(false);
   const refreshing = useRef<Promise<boolean> | null>(null);
+  const lastAccountRefresh = useRef({ scope: "", at: 0 });
+  const probeFailures = useRef({ count: 0, since: 0 });
 
   const applyJournal = useCallback((current: JournalState) => {
     setJournal(current);
     setOnline(current.online);
+    setPollingAllowed(current.online && !current.probe_failed);
     setServerReachable(current.server_reachable ?? current.online);
     setPendingCount(current.pending.length + pendingProducts().length);
     setSyncErrors(current.pending.filter((row) => row.reason).map((row) => `${row.reference} : ${row.reason}`));
@@ -93,6 +98,12 @@ export function NetworkProvider({ children }: { children: ReactNode }) {
     const target = getServerUrl();
     try {
       if (!token || JSON.parse(localStorage.getItem("ri_auth_cache") || "{}").token !== token) return;
+      const scope = JSON.stringify([target, token]);
+      if (lastAccountRefresh.current.scope === scope && Date.now() - lastAccountRefresh.current.at < 60000) {
+        await sync();
+        return;
+      }
+      lastAccountRefresh.current = { scope, at: Date.now() };
       const [account, permissions] = await Promise.all([api.get<User>("/auth/me"), api.get<{ allowed: string[] }>("/permissions/me")]);
       if (localStorage.getItem("ri_token") !== token || getServerUrl() !== target) return;
       writeAuthCache(token, account.data, permissions.data.allowed);
@@ -122,7 +133,7 @@ export function NetworkProvider({ children }: { children: ReactNode }) {
             if (products.synced) window.dispatchEvent(new Event("ri:synced"));
             setPendingCount(desktopOffline.state().pending.length + pendingProducts().length);
           }).catch(() => {});
-        } else if (current.online && !current.revoked && current.pending.length === 0) {
+        } else if (current.online && !current.probe_failed && !current.revoked && current.pending.length === 0) {
           await refreshOnlineAccount();
         }
         return current.online;
@@ -132,16 +143,23 @@ export function NetworkProvider({ children }: { children: ReactNode }) {
     const target = getServerUrl();
     let reachable = false;
     try {
-      const { data } = await axios.get(`${target}/api/health`, { timeout: 5000 });
+      const { data } = await axios.get(`${target}/api/health`, { timeout: 12000 });
       if (target !== getServerUrl()) return wasOnline.current;
       const authorized = !data.workstation_status || data.workstation_status === "approved";
       reachable = data.status === "ok" && data.app === "EasyGest" && authorized;
+      probeFailures.current = { count: 0, since: 0 };
+      setPollingAllowed(reachable);
       setServerReachable(data.status === "ok" && data.app === "EasyGest");
       setWorkstationStatus(data.workstation_status || "");
       if (data.status === "ok" && data.app === "EasyGest") setLastContact(new Date().toISOString());
     } catch {
       if (target !== getServerUrl()) return wasOnline.current;
       reachable = false;
+      setPollingAllowed(false);
+      const failure = probeFailures.current;
+      if (!failure.count) failure.since = Date.now();
+      failure.count++;
+      if (failure.count < 3 || Date.now() - failure.since < 15000) return wasOnline.current;
       setServerReachable(false);
     }
     setOnline(reachable);
@@ -197,6 +215,7 @@ export function NetworkProvider({ children }: { children: ReactNode }) {
     <NetworkContext.Provider
       value={{
         online,
+        pollingAllowed,
         serverReachable,
         workstationStatus,
         lastContact,

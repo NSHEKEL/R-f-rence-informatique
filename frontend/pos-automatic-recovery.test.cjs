@@ -47,14 +47,14 @@ test('physical scan and focused Enter retry transient failures silently and add 
   for (const physical of [true, false]) {
     let calls = 0, added = 0;
     const delays = [], product = { id: 1, name: 'Article', packagings: [] };
-    const helper = requests({ get: async () => { if (++calls < 3) throw new axios.AxiosError('lost'); return { data: product }; } }, { setTimeout: (fn, ms) => { delays.push(ms); queueMicrotask(fn); } });
+    const helper = requests({ get: async () => { if (++calls < 2) throw new axios.AxiosError('lost'); return { data: product }; } }, { setTimeout: (fn, ms) => { delays.push(ms); queueMicrotask(fn); } });
     const context = vm.createContext({ ...helper, saving: false, unconfirmed: false, searching: { current: false }, serverCheckout: { hasPending: () => false },
       query: 'SCAN', scanValue: value => value, products: [], filtered: [], scanCodes: () => [], readPosteSettings: () => ({ scanner_auto_add: true }),
       axios, desktopOffline: { writesEnabled: false }, stockLimit: () => 10, allowNegativeStock: false,
       addToCart: () => { added++; }, setError: message => assert.equal(message, ''), setSelectedLine() {}, setFlash() {}, setProducts() {}, setQuery() {}, window: { setTimeout() {} } });
     evaluate(physical ? `const run = ${scanner};` : `${functions.submitSearch}; const run = submitSearch;`, context);
     await evaluate('run(["SCAN"])', context);
-    assert.equal(calls, 3); assert.equal(added, 1); assert.deepEqual(delays, [200, 400]);
+    assert.equal(calls, 2); assert.equal(added, 1); assert.deepEqual(delays, [200]);
   }
 });
 
@@ -63,7 +63,7 @@ test('scan retries are bounded, never retry business/auth refusals, and concurre
     let calls = 0;
     const helper = requests({ get: async () => { calls++; throw new axios.AxiosError('failure', undefined, undefined, undefined, status ? { status } : undefined); } }, { setTimeout: fn => queueMicrotask(fn) });
     await assert.rejects(helper.lookupPosCode('SCAN'));
-    assert.equal(calls, status ? 1 : 3);
+    assert.equal(calls, status ? 1 : 2);
   }
   let release, added = 0, calls = 0;
   const context = vm.createContext({ searching: { current: false }, saving: false, serverCheckout: { hasPending: () => false }, query: 'SCAN', scanValue: value => value,
@@ -73,6 +73,34 @@ test('scan retries are bounded, never retry business/auth refusals, and concurre
   const first = evaluate('submitSearch()', context);
   await evaluate('submitSearch()', context);
   assert.equal(calls, 1); release({ id: 1, name: 'Article' }); await first; assert.equal(added, 1);
+});
+
+test('concurrent lookup of the same code shares its request and the short retry budget', async () => {
+  let release, calls = 0;
+  const helper = requests({ get: async (_url, config) => {
+    calls++; assert.equal(config.timeout, 1500);
+    await new Promise(resolve => { release = resolve; }); return { data: { id: 1 } };
+  } }, { setTimeout: () => assert.fail('successful scan must not delay') });
+  const first = helper.lookupPosCode('SCAN'), second = helper.lookupPosCode('SCAN');
+  assert.equal(first, second); assert.equal(calls, 1); release(); await first;
+});
+
+test('confirmed receipt starts printing without waiting for a stalled remote logo or any settings API', async () => {
+  const effects = [], commands = [];
+  const runner = library('lib/printJob', {}, { performance, setTimeout, clearTimeout });
+  const receipt = library('components/AutomaticReceipt', {
+    react: { useEffect: fn => effects.push(fn), useRef: initial => ({ current: initial }), useState: initial => [initial, () => {}], useSyncExternalStore: () => false },
+    'react/jsx-runtime': { jsx() {}, jsxs() {} }, '../lib/printJob': runner, './Receipt': { default: () => null },
+    '../lib/print': { printReceipt: async () => { commands.push(performance.now()); return true; } },
+  }, { document: { getElementById: () => ({ cloneNode: () => ({ style: { removeProperty() {} }, querySelectorAll: () => [
+    { complete: false, src: 'http://slow-server/logo', decode: () => assert.fail('must not wait for remote logo') },
+    { complete: true, src: 'data:image/png;base64,cached', decode: async () => {} },
+  ], remove() {} }) }), body: { appendChild() {} } } });
+  const confirmed = performance.now();
+  receipt.default({ sale: { id: 22, reference: 'SLOW' }, company: { logo: 'data:image/png;base64,cached' }, config: { width: '80mm', printer_name: 'TEST' }, kick: [], onPrinted() {}, onDone() {} });
+  effects.forEach(fn => fn()); await flush();
+  assert.equal(commands.length, 1); assert.ok(commands[0] - confirmed < 50);
+  console.log(`POS_SLOW_SERVER_PRINT_OK remote_logo_stalled=true confirmation_to_print_call_ms=${(commands[0] - confirmed).toFixed(1)} server_round_trips=0`);
 });
 
 test('automatic recovery preserves the cart and exact sale through lost commit responses; confirms and prints only once', async () => {

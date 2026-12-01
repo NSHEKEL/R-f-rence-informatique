@@ -33,7 +33,7 @@ test('local server login never prepares a workstation; remote seller preparation
     const api = { post: async () => { onlineLogins++; if (scenario.denied) throw Error('denied'); return { data: { access_token: 'test' } }; }, get: async path => ({ data: path === '/auth/me' ? user : { allowed: [] } }) };
     const exports = {};
     vm.runInNewContext(ts.transpileModule(readFileSync(`${__dirname}/src/context/AuthContext.tsx`, 'utf8'), options).outputText, {
-      exports, window, localStorage, require: path => path === 'react' ? react : path === 'react/jsx-runtime' ? { jsx: (_type, props) => { value = props.value; } } : path === '../api/client' ? { __esModule: true, default: api, getServerUrl: () => scenario.server } : path === '../lib/desktopOffline' ? native : { clearAuthCache() {}, writeAuthCache() {}, readAuthCache() {} },
+      exports, window, localStorage, require: path => path === './NetworkContext' ? { useNetwork: () => ({ pollingAllowed: true }) } : path === 'react' ? react : path === 'react/jsx-runtime' ? { jsx: (_type, props) => { value = props.value; } } : path === '../api/client' ? { __esModule: true, default: api, getServerUrl: () => scenario.server } : path === '../lib/desktopOffline' ? native : { clearAuthCache() {}, writeAuthCache() {}, readAuthCache() {} },
     });
     exports.AuthProvider({ children: null });
     if (scenario.denied) await assert.rejects(value.login('admin', 'test'), /denied/);

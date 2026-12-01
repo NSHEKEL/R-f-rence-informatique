@@ -42,7 +42,6 @@ import {
   Trash2,
   Truck,
   UserPlus,
-  WifiOff,
   X,
 } from "lucide-react";
 import api, { formatXOF, getServerUrl, localApi } from "../api/client";
@@ -57,7 +56,6 @@ import PosMixedEditor, { type MixedSelection } from "../components/PosMixedEdito
 import { DEFAULT_POS, mergePos, stockLimit, tileVisibility, type PosDisplay } from "../lib/posDisplay";
 import { catalogPrices, catalogUnitPrice, formatQuantity, splitQuantity, withPackaging, resolveTier, type PriceTier, type UnitMode } from "../lib/units";
 import type {
-  CashSessionDetail,
   Category,
   Customer,
   Product,
@@ -78,6 +76,7 @@ import {
 import { useAuth } from "../context/AuthContext";
 import { useCompany } from "../context/CompanyContext";
 import { useNetwork } from "../context/NetworkContext";
+import { useTill } from "../context/TillContext";
 import { desktopOffline } from "../lib/desktopOffline";
 import { useCatalogueVersion, useSyncVersion } from "../context/SyncContext";
 
@@ -257,11 +256,9 @@ export default function NouvelleVente() {
   );
   const [priceMode, setPriceMode] = useState<PriceMode>("detail");
   const [customers, setCustomers] = useState<Customer[]>([]);
-  const [session, setSession] = useState<CashSessionDetail | null>(null);
-  const [tillLoaded, setTillLoaded] = useState(false);
-  const [sessionUnverified, setSessionUnverified] = useState(false);
-  const [dayClosed, setDayClosed] = useState(false);
-  const readingSession = useRef(false);
+  const { session, dayClosed, loading: tillLoading, readError: tillReadError, refresh: loadSession } = useTill();
+  const tillLoaded = !tillLoading;
+  const sessionUnverified = tillLoading || Boolean(tillReadError);
 
   const [query, setQuery] = useState("");
   const [cart, setCart] = useState<CartLine[]>([]);
@@ -362,36 +359,9 @@ export default function NouvelleVente() {
   }, [stockRight, user?.id]);
 
 
-  const loadSession = useCallback(async () => {
-    if (readingSession.current) return;
-    readingSession.current = true;
-    try {
-      const [current, today] = await Promise.all([
-        api.get<CashSessionDetail | null>("/cash-sessions/current"),
-        api.get<CashSessionDetail | null>("/cash-sessions/today"),
-      ]);
-      setSession(current.data);
-      setDayClosed(Boolean(today.data?.closed_at));
-      setSessionUnverified(false);
-    } catch {
-      setSessionUnverified(true);
-    } finally {
-      readingSession.current = false;
-      setTillLoaded(true);
-    }
-  }, []);
-
   useEffect(() => {
     loadProducts().catch(() => undefined);
   }, [loadProducts, version]);
-
-  useEffect(() => { void loadSession(); }, [loadSession, sharedVersion, online]);
-
-  useEffect(() => {
-    if (!sessionUnverified) return;
-    const timer = window.setInterval(() => void loadSession(), 5000);
-    return () => window.clearInterval(timer);
-  }, [sessionUnverified, loadSession]);
 
   useEffect(() => {
     let alive = true;
@@ -1246,11 +1216,6 @@ export default function NouvelleVente() {
         {session && (
           <span className="rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700">
             Caisse ouverte{session.expected_cash != null ? ` · ${formatXOF(session.expected_cash)}` : ""}
-          </span>
-        )}
-        {!online && (
-          <span className="flex items-center gap-1.5 rounded-full bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-700">
-            <WifiOff size={13} /> Mode local
           </span>
         )}
         <div className="ml-auto flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-1 py-0.5">

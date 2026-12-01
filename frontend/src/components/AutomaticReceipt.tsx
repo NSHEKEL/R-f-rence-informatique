@@ -25,7 +25,7 @@ export default function AutomaticReceipt({ sale, company, config, kick, onPrinte
       root.id = "receipt-print-root"; root.style.removeProperty("display");
       document.body.appendChild(root);
       try {
-        await Promise.allSettled(Array.from(root.querySelectorAll("img")).map((image) => image.decode()));
+        await Promise.allSettled(Array.from(root.querySelectorAll("img")).filter((image) => image.complete || image.src.startsWith("data:")).map((image) => image.decode()));
         const opened = await printReceipt(config.width, config, attempt === 0 ? kick : [], { controlled: true });
         if (attempt === 0) onPrinted(opened);
       } catch (err) { if (attempt === 0) onPrinted(false); throw err; }

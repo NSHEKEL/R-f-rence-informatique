@@ -22,7 +22,7 @@ function auth(failure, token = null, denied = false) {
   vm.runInNewContext(ts.transpileModule(readFileSync(`${__dirname}/src/context/AuthContext.tsx`, 'utf8'), options).outputText, {
     exports: output, window: { dispatchEvent: () => { notifications++; } }, CustomEvent: class {},
     localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key) },
-    require: path => path === 'react' ? react : path === 'react/jsx-runtime' ? { jsx: (_type, props) => { value = props.value; } } : path === '../api/client' ? { __esModule: true, default: api } : path === '../lib/desktopOffline' ? { desktopOffline: native } : { readAuthCache() {}, clearAuthCache() {}, writeAuthCache() {}, authDenied: () => true },
+    require: path => path === './NetworkContext' ? { useNetwork: () => ({ pollingAllowed: true }) } : path === 'react' ? react : path === 'react/jsx-runtime' ? { jsx: (_type, props) => { value = props.value; } } : path === '../api/client' ? { __esModule: true, default: api } : path === '../lib/desktopOffline' ? { desktopOffline: native } : { readAuthCache() {}, clearAuthCache() {}, writeAuthCache() {}, authDenied: () => true },
   });
   const render = () => { cursor = 0; output.AuthProvider({ children: null }); return value; };
   return { render, effects, native, storage, notifications: () => notifications };
@@ -104,7 +104,7 @@ test('a recovery warning does not let the cash page open a second till', async (
   function visit(node) { if (ts.isFunctionDeclaration(node) && node.name?.text === 'openTill') opening = node; ts.forEachChild(node, visit); }
   visit(source);
   const open = vm.runInNewContext(ts.transpileModule(`(${opening.getText(source)})`, options).outputText, {
-    printJob: null, recoveryWarning: 'Reprise à vérifier', tillReadError: '', setError: value => { error = value; },
+    printJob: null, recoveryWarning: 'Reprise à vérifier', tillReadError: '', tillLoading: false, setError: value => { error = value; },
     api: { post: () => assert.fail('must not reopen the till') },
   });
   await open();

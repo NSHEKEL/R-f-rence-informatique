@@ -29,11 +29,10 @@ export default function Caisse() {
   const canZ = canBalances && (canClosures || can("caisse_z"));
   const canEntry = can("caisse_operations") || can("recette_enregistrer");
   const canExit = can("caisse_operations");
-  const { refresh: refreshTill, readError: tillReadError } = useTill();
+  const { today, loading: tillLoading, refresh: refreshTill, readError: tillReadError } = useTill();
   const { company, printing } = useCompany();
   const version = useSyncVersion();
 
-  const [today, setToday] = useState<CashSessionDetail | null>(null);
   const [history, setHistory] = useState<CashSession[]>([]);
   const [openingBalance, setOpeningBalance] = useState("0");
   const [note, setNote] = useState("");
@@ -60,12 +59,9 @@ export default function Caisse() {
 
   const load = useCallback(async () => {
     const generation = ++loadGeneration.current;
-    const [session, sessions] = await Promise.all([
-      api.get<CashSessionDetail | null>("/cash-sessions/today"),
-      canClosures ? api.get<CashSession[]>("/cash-sessions", { params: { limit: 15 } }) : Promise.resolve({ data: [] }),
-    ]);
+    const session = { data: today };
+    const sessions = canClosures ? await api.get<CashSession[]>("/cash-sessions", { params: { limit: 15 } }) : { data: [] };
     if (generation !== loadGeneration.current) return;
-    setToday(session.data);
     setHistory(sessions.data);
     setMovements([]);
     setMovementsStatus(session.data ? "loading" : "ready");
@@ -79,7 +75,7 @@ export default function Caisse() {
         if (generation === loadGeneration.current) setMovementsStatus("unavailable");
       }
     }
-  }, [canClosures]);
+  }, [canClosures, today]);
 
   useEffect(() => {
     load().catch(() => setError("Impossible de charger la caisse"));
@@ -113,6 +109,7 @@ export default function Caisse() {
   }
 
   async function openTill() {
+    if (tillLoading) return;
     if (printJob) return;
     if (recoveryWarning) { setError(recoveryWarning); return; }
     if (tillReadError) { setError(tillReadError); return; }
@@ -160,7 +157,6 @@ export default function Caisse() {
       });
       setCloseOpen(false);
       setCloseNote("");
-      setToday(res.data);
       sessionStorage.setItem("ri_till_closed", "1");
       await refreshTill();
       await leaveFullscreen();
@@ -253,7 +249,7 @@ export default function Caisse() {
           <button
             className="btn-primary w-full py-3 text-base sm:w-auto"
             onClick={openTill}
-            disabled={saving || Boolean(tillReadError)}
+            disabled={saving || tillLoading || Boolean(tillReadError)}
           >
             <Unlock size={16} />
             {saving ? "Ouverture..." : "Ouvrir ma caisse"}
