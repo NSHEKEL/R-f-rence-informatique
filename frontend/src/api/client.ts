@@ -125,7 +125,9 @@ api.interceptors.response.use(
   },
   async (error) => {
     const serverOnlyDesktop = desktopOffline.writesEnabled === false && (desktopOffline.available() || desktopOffline.local());
-    const remoteDenial = [401, 403].includes(error.response?.status) && error.config?.headers?.["X-Easygest-Journal"] !== "1";
+    const remoteDenial = (error.response?.status === 401 || (error.response?.status === 403 &&
+      (error.config?.url === "/auth/me" || error.response?.data?.detail === "Compte désactivé"))) &&
+      error.config?.headers?.["X-Easygest-Journal"] !== "1";
     if (desktopOffline.writesEnabled === false && desktopOffline.available() && error.config) {
       void desktopOffline.command("network_event", { kind: remoteDenial ? "disconnect" : "request_failed", target: (error.config.baseURL || "") + (error.config.url || ""), error: error.code || "HTTP", status: error.response?.status ?? null, duration_ms: Date.now() - (requestStarted.get(error.config) ?? Date.now()) }).catch(() => {});
     }
