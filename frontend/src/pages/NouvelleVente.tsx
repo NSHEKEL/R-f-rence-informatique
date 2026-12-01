@@ -77,6 +77,7 @@ import { useAuth } from "../context/AuthContext";
 import { useCompany } from "../context/CompanyContext";
 import { useNetwork } from "../context/NetworkContext";
 import { useTill } from "../context/TillContext";
+import { usePosNavigationState } from "../lib/usePosNavigationState";
 import { desktopOffline } from "../lib/desktopOffline";
 import { useCatalogueVersion, useSyncVersion } from "../context/SyncContext";
 
@@ -248,20 +249,21 @@ export default function NouvelleVente() {
   const sharedVersion = useSyncVersion();
   const navigate = useNavigate();
 
-  const [products, setProducts] = useState<Product[]>([]);
-  const [categories, setCategories] = useState<Category[]>([]);
-  const [bestSellerIds, setBestSellerIds] = useState<number[]>([]);
+  const navigationScope = JSON.stringify([getServerUrl(), user?.id, localStorage.getItem("ri_token")]);
+  const [products, setProducts] = usePosNavigationState<Product[]>(navigationScope, `products-${can("produits") || can("inventaire")}`, []);
+  const [categories, setCategories] = usePosNavigationState<Category[]>(navigationScope, "categories", []);
+  const [bestSellerIds, setBestSellerIds] = usePosNavigationState<number[]>(navigationScope, "best-sellers", []);
   const [activeCategory, setActiveCategory] = useState<number | "top" | "all">(
     "top"
   );
-  const [priceMode, setPriceMode] = useState<PriceMode>("detail");
+  const [priceMode, setPriceMode] = usePosNavigationState<PriceMode>(navigationScope, "price-mode", "detail");
   const [customers, setCustomers] = useState<Customer[]>([]);
   const { session, dayClosed, loading: tillLoading, readError: tillReadError, refresh: loadSession } = useTill();
   const tillLoaded = !tillLoading;
   const sessionUnverified = tillLoading || Boolean(tillReadError);
 
   const [query, setQuery] = useState("");
-  const [cart, setCart] = useState<CartLine[]>([]);
+  const [cart, setCart] = usePosNavigationState<CartLine[]>(navigationScope, "cart", []);
   const checkoutId = useRef("");
   const checkoutScope = JSON.stringify([getServerUrl(), user?.id]);
   const serverCheckout = useMemo(() => createServerCheckout<ServerCartDraft>(localStorage, checkoutScope), [checkoutScope]);
@@ -270,19 +272,19 @@ export default function NouvelleVente() {
   const retryServerCheckout = useRef<() => Promise<void>>(async () => {});
   const searching = useRef(false);
   useEffect(() => { setUnconfirmed(serverCheckout.hasPending()); }, [serverCheckout]);
-  const [customerQuery, setCustomerQuery] = useState("");
-  const [customer, setCustomer] = useState<Customer | null>(null);
-  const [payment, setPayment] = useState(PAYMENTS[0]);
+  const [customerQuery, setCustomerQuery] = usePosNavigationState(navigationScope, "customer-query", "");
+  const [customer, setCustomer] = usePosNavigationState<Customer | null>(navigationScope, "customer", null);
+  const [payment, setPayment] = usePosNavigationState(navigationScope, "payment", PAYMENTS[0]);
   /** Per-method amounts when « Mixte » is selected. */
-  const [legs, setLegs] = useState<Record<string, number>>({});
+  const [legs, setLegs] = usePosNavigationState<Record<string, number>>(navigationScope, "payments", {});
   const [parked, setParked] = useState<ParkedCart[]>(readParked());
-  const [note, setNote] = useState("");
-  const [discount, setDiscount] = useState(0);
+  const [note, setNote] = usePosNavigationState(navigationScope, "note", "");
+  const [discount, setDiscount] = usePosNavigationState(navigationScope, "discount", 0);
   /** Discount input mode: percent of the subtotal (default) or fixed FCFA. */
-  const [discountPercent, setDiscountPercent] = useState(true);
+  const [discountPercent, setDiscountPercent] = usePosNavigationState(navigationScope, "discount-percent", true);
   /** Gift sale: items offerted, excluded from revenue. */
-  const [gift, setGift] = useState(false);
-  const [paidAmount, setPaidAmount] = useState(0);
+  const [gift, setGift] = usePosNavigationState(navigationScope, "gift", false);
+  const [paidAmount, setPaidAmount] = usePosNavigationState(navigationScope, "paid", 0);
   const [error, setError] = useState("");
   const [flash, setFlash] = useState("");
   const [automaticTickets, setAutomaticTickets] = useState<Sale[]>([]);
@@ -314,7 +316,7 @@ export default function NouvelleVente() {
   }, []);
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [supplierFilter, setSupplierFilter] = useState<number | "all">("all");
-  const [posDisplay, setPosDisplay] = useState<PosDisplay>(DEFAULT_POS);
+  const [posDisplay, setPosDisplay] = usePosNavigationState<PosDisplay>(navigationScope, "display", DEFAULT_POS);
   const stockRight = can("produits") || can("inventaire");
   const loadedImages = useRef<boolean | undefined>(undefined);
   const [cartCollapsed, setCartCollapsed] = useState(false);
