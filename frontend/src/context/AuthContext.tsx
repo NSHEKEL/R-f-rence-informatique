@@ -72,7 +72,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }
 
   useEffect(() => {
-    if (desktopOffline.available()) {
+    if (desktopOffline.available() && desktopOffline.writesEnabled !== false) {
       setLoading(false);
       void desktopOffline.command<DesktopAccount | null>("resume").then(async (account) => {
         if (!account) return;
@@ -91,6 +91,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setLoading(false);
       return;
     }
+    if (desktopOffline.available() && desktopOffline.writesEnabled === false) {
+      void desktopOffline.command("connect", { server: getServerUrl() || window.location.origin, access_token: token }).catch(() => {});
+    }
     api
       .get<User>("/auth/me")
       .then(async (res) => {
@@ -103,15 +106,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       })
       .catch((error) => {
         if (authDenied(error)) { localStorage.removeItem("ri_token"); clearAuthCache(); setRights([]); }
-        else if (desktopOffline.local() && error instanceof Error) window.alert(error.message);
-        else if (!desktopOffline.local()) { const cached = readAuthCache(token); if (cached) { setUser(cached.user); setRights(cached.rights); } }
+        else if (desktopOffline.local() && desktopOffline.writesEnabled !== false && error instanceof Error) window.alert(error.message);
+        else { const cached = readAuthCache(token); if (cached) { setUser(cached.user); setRights(cached.rights); } }
       })
       .finally(() => setLoading(false));
   }, []);
 
   useEffect(() => {
     const changed = () => {
-      if (!desktopBound) return;
+      if (!desktopBound || desktopOffline.writesEnabled === false) return;
       if (desktopOffline.state().locked) { clearAuthCache(); localStorage.removeItem("ri_token"); setUser(null); setRights([]); setDesktopBound(false); return; }
       void desktopOffline.command<DesktopAccount>("account").then((account) => {
         localStorage.setItem("ri_token", account.access_token);
@@ -152,7 +155,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   async function login(email: string, password: string) {
     if (desktopOffline.available()) {
       let account = await desktopOffline.login(getServerUrl() || window.location.origin, email, password);
-      if (!account.offline_ready && account.user.role === "admin" && account.fingerprint) {
+      if (desktopOffline.writesEnabled !== false && !account.offline_ready && account.user.role === "admin" && account.fingerprint) {
         const expected = window.prompt("Préparation unique du poste hors ligne : comparez avec Configuration du PC serveur, puis recopiez son empreinte SHA-256. Annuler conserve la connexion en ligne uniquement.", "");
         if (expected) account = await desktopOffline.login(getServerUrl() || window.location.origin, email, password, expected.trim());
       }

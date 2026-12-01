@@ -48,13 +48,44 @@ class ServerOnlyGateTests(unittest.TestCase):
                 append.assert_not_called()
                 adopt.assert_not_called()
 
-    def test_revoked_authorization_is_not_hidden_by_the_gate(self):
+    def test_local_grant_expiry_is_not_reported_as_a_server_revocation(self):
         with tempfile.TemporaryDirectory() as root:
             broker = OfflineBroker(root)
             with patch.object(broker, "_auth", side_effect=BrokerError(403, "revoked")):
                 with self.assertRaises(BrokerError) as error:
                     broker.sale({}, {})
-                self.assertEqual(error.exception.status, 403)
+                self.assertEqual(error.exception.status, 503)
+                self.assertFalse(broker.network_revoked)
+
+    def test_online_login_does_not_request_or_unlock_an_offline_grant(self):
+        with tempfile.TemporaryDirectory() as root:
+            broker = OfflineBroker(root)
+            with patch.object(broker, "_remote", side_effect=[{"access_token": "token"}, {"id": 1}, {"allowed": []}]) as remote, patch.object(broker, "_unlock") as unlock:
+                result = broker.login("http://lan", "admin", "password")
+                self.assertFalse(result["offline_ready"])
+                self.assertNotIn("warning", result)
+                self.assertIsNone(broker.identity)
+                self.assertTrue(broker.online)
+                self.assertEqual(remote.call_args_list[0].args[2], {"email": "admin", "password": "password"})
+                unlock.assert_not_called()
+            with patch.object(broker, "_remote", side_effect=ConnectionError("network")), patch.object(broker, "_unlock") as unlock:
+                with self.assertRaises(ConnectionError):
+                    broker.login("http://lan", "admin", "password")
+                unlock.assert_not_called()
+            self.assertIsNone(broker.resume())
+
+    def test_only_remote_401_403_revoke_and_network_logs_strip_secrets(self):
+        with tempfile.TemporaryDirectory() as root:
+            broker = OfflineBroker(root)
+            for error in (ConnectionError("timeout"), BrokerError(503, "unavailable"), BrokerError(401, "disabled"), BrokerError(403, "disabled")):
+                with patch.object(broker, "_remote", side_effect=error):
+                    with self.assertRaises(type(error)):
+                        broker.connect("http://lan", "token")
+                self.assertEqual(broker.network_revoked, isinstance(error, BrokerError) and error.status in {401, 403})
+            with self.assertLogs("app.offline_broker", level="WARNING") as logs:
+                broker.network_event("disconnect", "http://user:secret@lan:8000/api/auth/me?token=secret", "HTTP", 403, 82)
+            self.assertIn("target=http://lan:8000/api/auth/me", logs.output[0])
+            self.assertNotIn("secret", logs.output[0])
 
 
 class ServerOnlyWorkstationTests(unittest.TestCase):
@@ -66,7 +97,15 @@ class ServerOnlyWorkstationTests(unittest.TestCase):
 
     def start(self, role, legacy=False):
         if role != "poste":
-            return workstation.WorkstationRestartTests.start(self, role)
+            launch = subprocess.Popen
+            def delayed_server(args, **kwargs):
+                script = "from app.main import app\nimport asyncio,json,pathlib\n"
+                script += "delay_file=pathlib.Path(" + repr(str(self.root / "server" / "delay.json")) + ")\n"
+                script += "@app.middleware('http')\nasync def delayed(request, call_next):\n    config=json.loads(delay_file.read_text()) if delay_file.exists() else {}\n    await asyncio.sleep(config.get(request.url.path, 0))\n    return await call_next(request)\n"
+                script += "import uvicorn; uvicorn.run(app,host='127.0.0.1',port=" + str(self.ports[role]) + ",log_level='warning')"
+                return launch([args[0], "-c", script], **kwargs)
+            with patch("subprocess.Popen", side_effect=delayed_server):
+                return workstation.WorkstationRestartTests.start(self, role)
         launch = subprocess.Popen
 
         def legacy_launch(args, **kwargs):
@@ -80,7 +119,7 @@ class ServerOnlyWorkstationTests(unittest.TestCase):
             return workstation.WorkstationRestartTests.start(self, role)
 
     def await_state(self, predicate):
-        deadline = time.monotonic() + 20
+        deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
             state = self.command("state")
             if predicate(state):
@@ -108,13 +147,29 @@ class ServerOnlyWorkstationTests(unittest.TestCase):
         self.assertEqual(self.command("state")["pending"], [])
         print("SERVER_ONLY_LAN_OK internet_transport_blocked=True connected=True sale=True same_client_id_replay_once=True", flush=True)
 
+        delay_file = self.root / "server" / "delay.json"
+        for seconds in (3, 8):
+            delay_file.write_text(json.dumps({"/api/health": seconds, "/api/auth/me": seconds}))
+            started = time.monotonic()
+            state = self.command("sync", wait=True)
+            self.assertTrue(state["online"])
+            self.assertFalse(state["revoked"])
+            print("SERVER_ONLY_SLOW_OK seconds=" + str(seconds) + " elapsed=" + str(round(time.monotonic() - started, 2)) + " connected=True revoked=False", flush=True)
+        delay_file.unlink()
+
         self.stop("server")
+        self.await_state(lambda state: state.get("network_outage"))
+        self.assertFalse(self.command("state")["revoked"])
         for action, params in [("sale", {"payload": payload, "snapshot": {}}), ("request", {"method": "POST", "path": "/cash-sessions/open", "data": {"opening_balance": 0}}), ("request", {"method": "GET", "path": "/products/by-code/LAN-ONLY"})]:
             with self.assertRaises(urllib.error.HTTPError) as error:
                 self.command(action, **params)
             self.assertEqual(error.exception.code, 503)
             self.assertEqual(json.load(error.exception)["code"], "local_server_unavailable")
         self.assertEqual(self.command("state")["pending"], [])
+        with self.assertRaises(urllib.error.HTTPError) as unavailable_login:
+            self.command("login", server=server, email="admin", password="admin123")
+        self.assertEqual(unavailable_login.exception.code, 503)
+        self.assertNotIn("journal", json.load(unavailable_login.exception)["detail"].lower())
         self.start("server")
         self.await_state(lambda state: state["online"])
         self.assertEqual(self.http("server", "/cash-sessions/current", token=token)["id"], till["id"])
@@ -123,7 +178,7 @@ class ServerOnlyWorkstationTests(unittest.TestCase):
 
         self.stop("poste")
         self.start("poste", legacy=True)
-        self.command("resume")
+        self.command("login", server=server, email="admin", password="admin123", trusted_fingerprint=fingerprint)
         self.command("catalogue", images=False)
         self.stop("server")
         current = self.command("request", method="GET", path="/cash-sessions/current")
@@ -146,6 +201,15 @@ class ServerOnlyWorkstationTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM sales WHERE client_id=?", (legacy_id,)).fetchone()[0], 1)
         self.assertEqual(self.http("server", "/cash-sessions/current", token=token)["id"], till["id"])
         print("SERVER_ONLY_LEGACY_OK pending_before=2 pending_after=0 legacy_sale_once=True original_till=True", flush=True)
+
+        seller = self.http("server", "/users", {"email": "online-only@test.invalid", "name": "Online", "password": "online-only-password", "role": "vendeur"}, token)
+        account = self.command("login", server=server, email=seller["email"], password="online-only-password")
+        self.assertFalse(account["offline_ready"])
+        self.assertNotIn("fingerprint", account)
+        self.assertTrue(self.command("sync", wait=True)["online"])
+        self.http("server", "/users/" + str(seller["id"]), {"is_active": False}, token, method="PUT")
+        self.assertTrue(self.command("sync", wait=True)["revoked"])
+        print("SERVER_ONLY_DISABLED_OK immediate_server_denial=True offline_preparation=False", flush=True)
 
 
 if __name__ == "__main__":

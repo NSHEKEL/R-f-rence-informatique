@@ -19,6 +19,7 @@ class NetworkAuthorityTests(unittest.TestCase):
         broker.network_token = None
         broker.network_failures = 0
         broker.network_failure_at = None
+        broker.network_failure_since = None
         broker.sync_lock = threading.Lock()
         broker.checking = False
         broker.refusal = None
@@ -35,11 +36,11 @@ class NetworkAuthorityTests(unittest.TestCase):
 
     def test_three_spaced_network_failures_and_one_authenticated_recovery(self):
         broker = self.broker()
-        for moment, expected in [(0, True), (1, True), (5, True), (6, True), (10, False)]:
+        for moment, expected in [(0, True), (1, True), (5, True), (6, True), (10, True), (15, False)]:
             with patch("app.offline_broker.time.monotonic", return_value=moment):
                 broker._network_result("http://lan", 0, "unreachable")
             self.assertEqual(broker.online, expected)
-        self.assertEqual(broker.network_failures, 3)
+        self.assertEqual(broker.network_failures, 4)
         broker._network_result("http://lan", 0, "reachable")
         self.assertFalse(broker.online)
         broker._network_result("http://lan", 0, "authenticated")
@@ -106,7 +107,7 @@ class NetworkAuthorityTests(unittest.TestCase):
         broker.sync(wait=True)
         self.assertTrue(broker.online)
         self.assertIsNone(broker.identity)
-        broker._remote.assert_any_call("http://lan", "/auth/me", token="online-only-token", timeout=5)
+        broker._remote.assert_any_call("http://lan", "/auth/me", token="online-only-token", timeout=10)
         broker._remote.side_effect = [{"status": "ok", "app": "EasyGest"}, BrokerError(403, "account disabled")]
         self.assertTrue(broker.sync(wait=True)["revoked"])
         self.assertIsNone(broker.network_token)

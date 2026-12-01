@@ -51,6 +51,7 @@ import { useOnline } from "../lib/useOnline";
 import OfflineBanner from "../components/OfflineBanner";
 import { discardPendingProduct, flushPendingProducts, newProductUuid, pendingCatalogue, pendingProducts, pendingProductMatches, queueProduct, queueProductEdit, retryPendingProduct, type PendingProduct } from "../lib/offline";
 import { useNetwork } from "../context/NetworkContext";
+import { desktopOffline } from "../lib/desktopOffline";
 
 const empty = {
   barcodes: [] as ProductBarcode[],
@@ -114,7 +115,9 @@ type SoldFilter = "" | "jamais" | "top";
 export default function Products() {
   const { can: permitted } = useAuth();
   const { online: serverOnline } = useNetwork();
-  const online = useOnline() && serverOnline;
+  const browserOnline = useOnline();
+  const serverOnlyDesktop = desktopOffline.writesEnabled === false && (desktopOffline.available() || desktopOffline.local());
+  const online = serverOnline && (serverOnlyDesktop || browserOnline);
   const [pending, setPending] = useState(pendingProducts);
   const [pendingUuid, setPendingUuid] = useState<string | null>(null);
   const [cached, setCached] = useState(false);
@@ -629,7 +632,7 @@ export default function Products() {
   return (
     <div className="space-y-5">
       <OfflineBanner visible={readOnly} since={savedAt} allowCreate={permitted("produits_gerer")} />
-      {readOnly && permitted("produits_gerer") && <p className="text-sm text-amber-800">Création et modification disponibles hors ligne. Les changements restent en attente sur ce poste jusqu'au retour du réseau ; les conflits nécessitent votre décision. Suppression et stock indisponibles hors ligne.</p>}
+      {readOnly && !serverOnlyDesktop && permitted("produits_gerer") && <p className="text-sm text-amber-800">Création et modification disponibles hors ligne. Les changements restent en attente sur ce poste jusqu'au retour du réseau ; les conflits nécessitent votre décision. Suppression et stock indisponibles hors ligne.</p>}
       <StockDashboard onShowExpired={() => setPerimesOpen(true)} />
       {perimesOpen && <Perimes onClose={() => setPerimesOpen(false)} />}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">

@@ -1,4 +1,5 @@
 import api from "../api/client";
+import { desktopOffline } from "./desktopOffline";
 import { readAuthCache } from "./authCache";
 import { apiErrorMessage } from "./apiErrors";
 import { cacheRead, cacheWrite, fetchCached, newClientId, pendingCatalogue } from "./offline";
@@ -120,6 +121,12 @@ export function mergeCounts(report: InventoryReport, queue: Queue): InventoryRep
 export async function queueCount(sessionId: number, productId: number, counts: Record<string, number | null>, note: string): Promise<QueuedCount> {
   let client = localStorage.getItem("ri_inventory_client");
   if (!client) { client = newClientId(); localStorage.setItem("ri_inventory_client", client); }
+  if (desktopOffline.writesEnabled === false && (desktopOffline.available() || desktopOffline.local())) {
+    const entry = { product_id: productId, counts, note, client_updated_at: new Date().toISOString(), client_id: client };
+    const { data } = await api.put<InventoryReport>(`/inventory/sessions/${sessionId}/counts/${productId}?line_only=true`, entry, { timeout: 10000 });
+    const row = data.rows[0];
+    return { ...entry, counts: row.counts || {}, note: row.note || "" };
+  }
   let entry: QueuedCount;
   await mutate<Queue>(key(`queue:${sessionId}`), (previous = {}) => {
     const timestamp = Math.max(Date.now(), Date.parse(previous[productId]?.client_updated_at || "") + 1 || 0);

@@ -148,6 +148,7 @@ function writeQueue(queue: PendingSale[]): void {
 }
 
 export function queueSale(entry: PendingSale): void {
+  if (desktopOffline.writesEnabled === false && (desktopOffline.available() || desktopOffline.local())) throw new Error("Serveur local indisponible — reconnexion automatique… Aucune opération enregistrée localement.");
   if (!entry.payload.client_id) entry.payload.client_id = newClientId();
   writeQueue([...pendingSales(), { ...entry, scope: saleScope() }]);
 }
@@ -211,6 +212,7 @@ function updateFields(values: Record<string, unknown>): Record<string, unknown> 
 }
 
 export function queueProductEdit(product: Product, payload: ProductPayload): void {
+  if (desktopOffline.writesEnabled === false && (desktopOffline.available() || desktopOffline.local())) throw new Error("Serveur local indisponible — reconnexion automatique… Aucune opération enregistrée localement.");
   const previous = pendingProducts().find((entry) => entry.product_id === product.id);
   if (previous?.attempted && !previous.reason) throw new Error("Envoi déjà tenté : réessayez sans modifier pour confirmer la modification sur le serveur.");
   const base = previous?.base || product;
@@ -277,6 +279,7 @@ export function newProductUuid(): string {
 }
 
 export function queueProduct(payload: ProductPayload): void {
+  if (desktopOffline.writesEnabled === false && (desktopOffline.available() || desktopOffline.local())) throw new Error("Serveur local indisponible — reconnexion automatique… Aucune opération enregistrée localement.");
   const key = productQueueKey();
   const entries = readProducts(key), previous = entries.find((entry) => entry.payload.client_uuid === payload.client_uuid);
   if (previous?.attempted && !previous.reason && JSON.stringify(previous.payload) !== JSON.stringify(payload)) {

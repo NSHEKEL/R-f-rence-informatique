@@ -16,6 +16,14 @@ export default function NetworkBanner() {
     dismissRejectedSale,
   } = useNetwork();
 
+  if (desktopOffline.writesEnabled === false && (desktopOffline.available() || desktopOffline.local())) {
+    return <div className="no-print space-y-2 px-5 pt-4 lg:px-7">
+      {journal?.network_outage && <div role="status" className="rounded-xl bg-amber-100 px-4 py-3 text-sm font-semibold text-amber-900">Serveur local indisponible — reconnexion automatique… Le panier est conservé.</div>}
+      {pendingCount > 0 && <p className="text-xs text-amber-800">{pendingCount} opération(s) antérieure(s) à rapprocher — originaux conservés.</p>}
+      {syncErrors.length > 0 && <p role="status" className="text-sm text-red-700">{syncErrors.join(" ; ")}</p>}
+    </div>;
+  }
+
   return (
     <div className="no-print space-y-2 px-5 pt-4 lg:px-7">
       {journal?.issue && <div role="status" data-code={journal.issue.code} className="rounded-xl bg-amber-100 px-4 py-3 text-sm text-amber-900">

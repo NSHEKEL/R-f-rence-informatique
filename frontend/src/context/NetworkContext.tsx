@@ -114,7 +114,7 @@ export function NetworkProvider({ children }: { children: ReactNode }) {
         if (!desktopOffline.available()) return wasOnline.current;
         applyJournal(current);
         if (current.synced) window.dispatchEvent(new Event("ri:synced"));
-        if (current.online && !current.locked) {
+        if (desktopOffline.writesEnabled !== false && current.online && !current.locked) {
           const token = localStorage.getItem("ri_token");
           const account = await desktopOffline.command<{ access_token: string }>("account");
           if (localStorage.getItem("ri_token") === token) localStorage.setItem("ri_token", account.access_token);

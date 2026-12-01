@@ -1,6 +1,8 @@
 import axios from "axios";
 import { desktopOffline } from "../lib/desktopOffline";
 
+const requestStarted = new WeakMap<object, number>();
+
 const SERVER_URL_KEY = "ri_server_url";
 
 /**
@@ -72,6 +74,7 @@ const api = axios.create();
 
 // Resolved per request so a new server address applies without a reload.
 api.interceptors.request.use(async (config) => {
+  requestStarted.set(config, Date.now());
   config.baseURL = `${getServerUrl()}/api`;
   let workstation = localStorage.getItem("ri_workstation_id");
   if (!workstation) {
@@ -98,13 +101,15 @@ api.interceptors.request.use(async (config) => {
     const cash = path.startsWith("/cash-sessions");
     const scan = method === "GET" && path.startsWith("/products/by-code/");
     const posScan = scan && config.headers["X-Easygest-POS"] === "1";
-    if (posScan) config.timeout = 800;
+    if (posScan) config.timeout = desktopOffline.writesEnabled === false ? 10000 : 800;
     const cached = ["/auth/me", "/permissions/me", "/settings/company", "/settings/printing", "/settings/pos-display", "/categories", "/license"].includes(path);
-    if (!state.locked && ((desktopOffline.writesEnabled !== false && ((cash && (state.journal_session || !state.online)) || (scan && (!state.online || (posScan && state.server_reachable === false))) || (path === "/accounting/expenses" && method === "POST" && !state.online))) || (cached && !state.online))) {
+    if (desktopOffline.writesEnabled !== false && !state.locked && (((cash && (state.journal_session || !state.online)) || (scan && (!state.online || (posScan && state.server_reachable === false))) || (path === "/accounting/expenses" && method === "POST" && !state.online)) || (cached && !state.online))) {
       config.headers["X-Easygest-Journal"] = "1";
       config.adapter = async () => ({ data: await desktopOffline.command("request", { method, path, data: typeof config.data === "string" ? JSON.parse(config.data) : config.data }), status: 200, statusText: "OK", headers: {}, config });
     }
-    if (state.locked && !state.online && ["/auth/me", "/permissions/me"].includes(path)) {
+    if (desktopOffline.writesEnabled === false) {
+      config.timeout ||= 10000;
+    } else if (state.locked && !state.online && ["/auth/me", "/permissions/me"].includes(path)) {
       config.timeout = 800;
     } else if (!state.online) config.timeout = Math.min(config.timeout || 1500, 1500);
   }
@@ -119,8 +124,13 @@ api.interceptors.response.use(
     return response;
   },
   async (error) => {
+    const serverOnlyDesktop = desktopOffline.writesEnabled === false && (desktopOffline.available() || desktopOffline.local());
+    const remoteDenial = [401, 403].includes(error.response?.status) && error.config?.headers?.["X-Easygest-Journal"] !== "1";
+    if (desktopOffline.writesEnabled === false && desktopOffline.available() && error.config) {
+      void desktopOffline.command("network_event", { kind: remoteDenial ? "disconnect" : "request_failed", target: (error.config.baseURL || "") + (error.config.url || ""), error: error.code || "HTTP", status: error.response?.status ?? null, duration_ms: Date.now() - (requestStarted.get(error.config) ?? Date.now()) }).catch(() => {});
+    }
     if (desktopOffline.writesEnabled === false && (desktopOffline.available() || desktopOffline.local()) && !error.response) {
-      error.message = "Serveur local indisponible — reconnexion automatique…";
+      error.message = desktopOffline.state().network_outage === false ? "Réponse du serveur non reçue — réessayez sans modifier le ticket." : "Serveur local indisponible — reconnexion automatique…";
       void desktopOffline.refresh(true).catch(() => {});
       return Promise.reject(error);
     }
@@ -135,8 +145,12 @@ api.interceptors.response.use(
     if (desktopOffline.available() && error.config && (error.response ? [401, 403].includes(error.response.status) : error.config.url !== "/sales") && error.config.headers?.["X-Easygest-Journal"] !== "1") {
       void desktopOffline.refresh(true).catch(() => {});
     }
-    if (error.response?.status === 401) {
+    if (error.response?.status === 401 || (serverOnlyDesktop && remoteDenial)) {
       localStorage.removeItem("ri_token");
+      if (serverOnlyDesktop) {
+        localStorage.removeItem("ri_auth_cache");
+        window.dispatchEvent(new Event("ri:account-denied"));
+      }
       if (window.location.pathname !== "/login") {
         window.location.href = "/login";
       }

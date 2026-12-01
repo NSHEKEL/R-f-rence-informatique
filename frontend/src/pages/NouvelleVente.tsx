@@ -366,8 +366,8 @@ export default function NouvelleVente() {
       setSession(current.data);
       setDayClosed(Boolean(today.data?.closed_at));
       setSessionError("");
-    } catch {
-      if (desktopOffline.writesEnabled === false && (desktopOffline.available() || desktopOffline.local())) setSessionError("Serveur local indisponible — reconnexion automatique… Ne rouvrez pas la caisse.");
+    } catch (error) {
+      if (desktopOffline.writesEnabled === false && (desktopOffline.available() || desktopOffline.local())) setSessionError((error instanceof Error ? error.message : "État de la caisse non vérifié.") + " Ne rouvrez pas la caisse.");
     } finally {
       setTillLoaded(true);
     }
@@ -521,7 +521,7 @@ export default function NouvelleVente() {
         setProducts((rows) => rows.map((p) => p.id === target.id ? { ...target, scanned_code: undefined, scanned_label: undefined, packaging_id: undefined } : p));
       } catch (error) {
         if (axios.isAxiosError(error) && error.response?.status === 404) continue;
-        if (desktopOffline.writesEnabled === false && (desktopOffline.available() || desktopOffline.local())) throw new Error(axios.isAxiosError(error) && !error.response ? "Serveur local indisponible — reconnexion automatique…" : error instanceof Error ? error.message : "Lecture impossible");
+        if (desktopOffline.writesEnabled === false && (desktopOffline.available() || desktopOffline.local())) throw new Error(error instanceof Error ? error.message : "Lecture impossible");
         if (!cached || !axios.isAxiosError(error) || error.response) throw error;
         const alias = cached.barcodes?.find((b) => b.active && b.code.toLowerCase() === code.toLowerCase());
         target = { ...cached, scanned_code: code, scanned_label: alias?.label };
@@ -565,7 +565,7 @@ export default function NouvelleVente() {
       setProducts((rows) => rows.map((p) => p.id === target.id ? { ...target, scanned_code: undefined, scanned_label: undefined, packaging_id: undefined } : p));
     } catch (error) {
       if (desktopOffline.writesEnabled === false && (desktopOffline.available() || desktopOffline.local()) && (!axios.isAxiosError(error) || !error.response)) {
-        setError("Serveur local indisponible — reconnexion automatique…"); return;
+        setError(error instanceof Error ? error.message : "Réponse du serveur non reçue — réessayez."); return;
       }
       if (!axios.isAxiosError(error) || (error.response && error.response.status !== 404)) {
         setError("Lecture impossible, vérifiez la connexion"); return;
@@ -808,7 +808,7 @@ export default function NouvelleVente() {
     } catch (error) {
       setError(axios.isAxiosError(error) && error.response
         ? apiErrorMessage(error.response.data?.detail, "Vente non confirmée par le serveur.")
-        : error instanceof Error && !axios.isAxiosError(error) ? error.message : "Serveur local indisponible — reconnexion automatique… Aucun reçu émis. Le panier est conservé ; réessayez pour rejouer uniquement le ticket original.");
+        : error instanceof Error && !axios.isAxiosError(error) ? error.message : `${error instanceof Error ? error.message : "Réponse du serveur non reçue."} Aucun reçu émis. Le panier est conservé ; réessayez pour rejouer uniquement le ticket original.`);
     } finally {
       setUnconfirmed(serverCheckout.hasPending());
       setSaving(false);

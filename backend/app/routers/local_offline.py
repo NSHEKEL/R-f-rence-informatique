@@ -84,7 +84,7 @@ def command(payload: Command, request: Request, x_easygest_offline: str = Header
     local_only(request)
     if not secrets.compare_digest(x_easygest_offline, NONCE):
         raise HTTPException(403, "Session locale invalide")
-    actions = {"login", "logout", "state", "sync", "catalogue", "remember", "request", "sale", "account", "resume", "import_legacy", "closure_check"}
+    actions = {"login", "connect", "network_event", "logout", "state", "sync", "catalogue", "remember", "request", "sale", "account", "resume", "import_legacy", "closure_check"}
     if payload.action not in actions:
         raise HTTPException(400, "Commande locale inconnue")
     if len(canonical(payload.params)) > 24_000_000:
@@ -95,5 +95,7 @@ def command(payload: Command, request: Request, x_easygest_offline: str = Header
         return JSONResponse(status_code=error.status, content={"detail": error.message, "code": error.code, "message": error.message, "reason": error.reason})
     except (ValueError, TypeError, KeyError, ValidationError):
         raise HTTPException(422, "Opération locale invalide ; aucune vente validée sans écriture durable") from None
+    except ConnectionError:
+        return JSONResponse(status_code=503, content={"detail": "Réponse du serveur non reçue — réessayez. Aucune opération enregistrée localement.", "code": "local_server_unavailable"})
     except OSError:
         raise HTTPException(507, "Écriture du journal impossible : vente non validée, ne fermez pas le panier") from None

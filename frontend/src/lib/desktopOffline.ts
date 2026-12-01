@@ -18,6 +18,7 @@ export interface OfflineIssue {
 export interface JournalState {
   online: boolean;
   server_reachable?: boolean;
+  network_outage?: boolean;
   last_contact?: string | null;
   locked: boolean;
   checking: boolean;
@@ -37,7 +38,7 @@ let unsupported = false;
 let ready = false;
 let serverAddress = () => localStorage.getItem("ri_server_url") || window.location.origin;
 const localHosts = new Set(["localhost", "127.0.0.1", "[::1]"]);
-let state: JournalState = { online: true, locked: true, checking: false, journal_session: false, pending: [], last_synced: null };
+let state: JournalState = { online: true, network_outage: false, locked: true, checking: false, journal_session: false, pending: [], last_synced: null };
 let refreshGeneration = 0;
 let refreshing: Promise<JournalState> | null = null;
 let syncing: Promise<JournalState> | null = null;
@@ -94,7 +95,7 @@ export const desktopOffline = {
     if (!response.ok) throw new DesktopOfflineError(response.status, typeof result.detail === "string" ? result.detail : "Récupération du journal local impossible : ne rouvrez pas la caisse");
   },
   async command<T>(action: string, params: Record<string, unknown> = {}): Promise<T> {
-    if (["login", "logout", "resume"].includes(action)) {
+    if (["login", "connect", "logout", "resume"].includes(action)) {
       sessionGeneration += 1;
       refreshGeneration += 1;
       refreshing = null;
@@ -103,7 +104,7 @@ export const desktopOffline = {
     if (!ready) throw new DesktopOfflineError(507, "Journal durable indisponible sur ce poste : vente hors ligne non validée");
     const response = await fetch("/api/local-offline/command", {
       method: "POST", headers: { "Content-Type": "application/json", "X-Easygest-Offline": nonce },
-      body: JSON.stringify({ action, params }), signal: AbortSignal.timeout(action === "sync" ? 30000 : 15000),
+      body: JSON.stringify({ action, params }), signal: AbortSignal.timeout(action === "login" ? 35000 : action === "connect" ? 25000 : action === "sync" ? 30000 : 15000),
     });
     const result = await response.json();
     if (!response.ok) throw new DesktopOfflineError(response.status, typeof result.detail === "string" ? result.detail : "Opération locale impossible", result.code, result.reason);

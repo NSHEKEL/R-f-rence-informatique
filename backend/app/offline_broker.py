@@ -1,6 +1,7 @@
 import copy
 import hashlib
 import json
+import logging
 import ipaddress
 import math
 import secrets
@@ -58,6 +59,8 @@ class OfflineBroker:
         self.network_token = None
         self.network_failures = 0
         self.network_failure_at = None
+        self.network_failure_since = None
+        self.network_outage_reported = False
         self.server_reachable = False
         self.network_last_contact = None
         self.network_revoked = False
@@ -74,24 +77,36 @@ class OfflineBroker:
             self.network_revoked = False
             self.network_failures = 0
             self.network_failure_at = None
+            self.network_failure_since = None
+            self.network_outage_reported = False
             return self.network_generation
 
-    def _network_result(self, server, generation, outcome):
+    def _network_result(self, server, generation, outcome, error=None, duration_ms=0):
         with self.network_lock:
             if generation != self.network_generation or server != self.network_server:
                 return
+            previous = self.online
+            first_outage = False
             if outcome == "unreachable":
-                self.server_reachable = False
                 now = time.monotonic()
+                if getattr(self, "network_failure_since", None) is None:
+                    self.network_failure_since = now
                 if self.network_failure_at is None or now - self.network_failure_at >= 5:
                     self.network_failures += 1
                     self.network_failure_at = now
-                if self.network_failures >= 3:
+                if OFFLINE_OPERATIONS_ENABLED:
+                    self.server_reachable = False
+                if self.network_failures >= 3 and (OFFLINE_OPERATIONS_ENABLED or now - self.network_failure_since >= 15):
                     self.online = False
+                    self.server_reachable = False
+                    first_outage = not getattr(self, "network_outage_reported", False)
+                    self.network_outage_reported = True
             else:
                 self.server_reachable = True
                 self.network_failures = 0
                 self.network_failure_at = None
+                self.network_failure_since = None
+                self.network_outage_reported = False
                 if outcome == "authenticated":
                     self.online = True
                     self.network_last_contact = datetime.now(timezone.utc).isoformat()
@@ -99,6 +114,37 @@ class OfflineBroker:
                     self.online = False
                     self.network_token = None
                     self.network_revoked = True
+            if previous != self.online or first_outage or outcome == "refused":
+                logging.getLogger(__name__).warning("LAN_STATE target=%s online=%s outcome=%s error=%s duration_ms=%.1f failures=%s", server, self.online, outcome, error or "none", duration_ms, self.network_failures)
+                if outcome == "refused":
+                    logging.getLogger(__name__).warning("SESSION_DISCONNECT target=%s cause=%s", server, error or "server_auth_refused")
+
+    def connect(self, server, access_token):
+        server = self._url(server)
+        generation = self._network_reset(server)
+        self.identity = None
+        self.refusal = None
+        self.network_token = access_token
+        with self.store.connection() as db:
+            self.store.put(db, "last-server", server)
+        started = time.monotonic()
+        try:
+            user = self._remote(server, "/auth/me", token=access_token, timeout=10)
+            rights = self._remote(server, "/permissions/me", token=access_token, timeout=10)["allowed"]
+        except BrokerError as error:
+            if error.status in {401, 403}:
+                self._network_result(server, generation, "refused", error="HTTP_" + str(error.status))
+            raise
+        self._network_result(server, generation, "authenticated", duration_ms=(time.monotonic() - started) * 1000)
+        return {"access_token": access_token, "user": user, "rights": rights}
+
+    def network_event(self, kind, target, error, status=None, duration_ms=0):
+        if kind not in {"disconnect", "request_failed"}:
+            raise BrokerError(400, "Événement réseau invalide")
+        parsed = urllib.parse.urlsplit(target)
+        target = urllib.parse.urlunsplit((parsed.scheme, (parsed.hostname or "") + (":" + str(parsed.port) if parsed.port else ""), parsed.path, "", ""))
+        logging.getLogger(__name__).warning("CLIENT_NETWORK kind=%s target=%s error=%s status=%s duration_ms=%.1f", kind, target[:500], str(error)[:80], status, float(duration_ms))
+        return {"logged": True}
 
     def _url(self, server):
         parsed = urllib.parse.urlsplit(server)
@@ -114,6 +160,7 @@ class OfflineBroker:
         if token:
             headers["Authorization"] = "Bearer " + token
         request = urllib.request.Request(server + "/api" + path, data=canonical(data) if data is not None else None, headers=headers)
+        started = time.monotonic()
         try:
             with urllib.request.build_opener(NoRedirect).open(request, timeout=timeout) as response:
                 raw = response.read(32_000_001)
@@ -121,6 +168,7 @@ class OfflineBroker:
                     raise BrokerError(413, "Réponse serveur trop volumineuse")
                 return json.loads(raw)
         except urllib.error.HTTPError as error:
+            logging.getLogger(__name__).warning("LAN_HTTP target=%s/api%s status=%s duration_ms=%.1f", server, path.split("?")[0], error.code, (time.monotonic() - started) * 1000)
             try:
                 body = json.loads(error.read(8192))
                 detail = body.get("detail", "Accès refusé")
@@ -130,13 +178,21 @@ class OfflineBroker:
             issue = detail if isinstance(detail, dict) else body
             raise BrokerError(error.code, issue.get("message", detail if isinstance(detail, str) else "Données refusées par le serveur"), issue.get("code"), issue.get("reason")) from None
         except (urllib.error.URLError, TimeoutError, OSError) as error:
-            raise ConnectionError("Serveur injoignable") from error
+            reason = getattr(error, "reason", error)
+            failure = ConnectionError("Serveur injoignable")
+            failure.kind = "timeout" if isinstance(reason, TimeoutError) else "refused" if getattr(reason, "errno", None) in {61, 111, 10061} or getattr(reason, "winerror", None) == 10061 else type(reason).__name__
+            failure.duration_ms = (time.monotonic() - started) * 1000
+            raise failure from error
 
     def bootstrap(self):
         with self.store.connection() as db:
             device = self.store.get(db, "device")
             last = self.store.get(db, "last-login")
             server = last["server"] if last else self.store.get(db, "last-server")
+            if not OFFLINE_OPERATIONS_ENABLED:
+                server = self.network_server or self.store.get(db, "last-server") or server
+        if not OFFLINE_OPERATIONS_ENABLED and server and self.network_server is None:
+            self._network_reset(server)
         return {"device_id": device["id"], "locked": self.identity is None, "durable": True, "server": server}
 
     def _claims(self, auth, server, now, device=None):
@@ -174,6 +230,11 @@ class OfflineBroker:
         return auth, claims, rights
 
     def login(self, server, email, password, trusted_fingerprint=None):
+        if not OFFLINE_OPERATIONS_ENABLED:
+            server = self._url(server)
+            response = self._remote(server, "/auth/login", {"email": email.strip().lower(), "password": password}, timeout=10)
+            account = self.connect(server, response["access_token"])
+            return {**account, "offline_ready": False}
         self.refusal = None
         server = self._url(server)
         email = email.strip().lower()
@@ -305,6 +366,8 @@ class OfflineBroker:
         return {"access_token": auth["access_token"], "user": auth.get("user", claims["user"]), "rights": sorted(rights), "expires_at": claims["exp"]}
 
     def resume(self):
+        if not OFFLINE_OPERATIONS_ENABLED:
+            return None
         if self.identity:
             return self.account()
         with self.store.connection() as db:
@@ -325,6 +388,7 @@ class OfflineBroker:
         return self.account()
 
     def logout(self):
+        logging.getLogger(__name__).warning("SESSION_DISCONNECT target=%s cause=explicit_logout", self.network_server)
         self._network_reset(self.network_server)
         with self.store.connection() as db:
             previous = self.store.get(db, "last-login")
@@ -538,10 +602,10 @@ class OfflineBroker:
         return session
 
     def sale(self, payload, snapshot):
+        if not OFFLINE_OPERATIONS_ENABLED:
+            raise BrokerError(503, SERVER_UNAVAILABLE, "local_server_unavailable")
         with self.store.connection() as db:
             auth, claims, rights = self._auth(db, "vente_nouvelle")
-            if not OFFLINE_OPERATIONS_ENABLED:
-                raise BrokerError(503, SERVER_UNAVAILABLE, "local_server_unavailable")
             if "crédit" in (payload.get("payment_method") or "").lower() or any("crédit" in (leg.get("method") or "").lower() for leg in payload.get("payments") or []):
                 raise BrokerError(409, "Vente à crédit indisponible hors ligne : validation du plafond par le serveur nécessaire")
             self._require_local_till(db)
@@ -737,8 +801,6 @@ class OfflineBroker:
         method = method.upper()
         path = path.split("?")[0]
         if not OFFLINE_OPERATIONS_ENABLED and (method != "GET" or path.startswith(("/cash-sessions", "/products/by-code/"))):
-            with self.store.connection() as db:
-                self._auth(db)
             raise BrokerError(503, SERVER_UNAVAILABLE, "local_server_unavailable")
         if method == "GET" and path.startswith("/products/by-code/"):
             with self.store.connection() as db:
@@ -900,7 +962,7 @@ class OfflineBroker:
                     entries.append(ticket)
             close = db.execute("SELECT state FROM events WHERE id=?", (local.get("closing_event_id"),)).fetchone() if local and local.get("closed_at") else None
             issue = (self._till_issue(db) if current else None) or self.refusal
-        return {"online": self.online, "server_reachable": self.server_reachable, "last_contact": self.network_last_contact, "revoked": self.network_revoked, "locked": current is None, "checking": self.checking,
+        return {"online": self.online, "server_reachable": self.server_reachable, "last_contact": self.network_last_contact, "revoked": self.network_revoked, "network_outage": self.network_failures >= 3 and self.network_failure_since is not None and time.monotonic() - self.network_failure_since >= 15, "locked": current is None, "checking": self.checking,
                 "issue": issue,
                 "online_till": online_till,
                 "pending": entries, "to_review": to_review, "last_synced": self.last_synced, "journal_session": bool(local and not local.get("superseded") and (not local.get("closed_at") or not close or close["state"] != "applied"))}
@@ -916,10 +978,11 @@ class OfflineBroker:
                 servers = list(dict.fromkeys([*self.store.get(db, "servers", []), *([self.network_server] if self.network_server else [])]))
             for server in servers:
                 try:
-                    health = self._remote(server, "/health", timeout=2)
+                    started = time.monotonic()
+                    health = self._remote(server, "/health", timeout=2 if OFFLINE_OPERATIONS_ENABLED else 10)
                     self._network_result(server, generation, "reachable")
-                except ConnectionError:
-                    self._network_result(server, generation, "unreachable")
+                except ConnectionError as error:
+                    self._network_result(server, generation, "unreachable", error=getattr(error, "kind", "transport"), duration_ms=(time.monotonic() - started) * 1000)
                     with self.store.connection() as db:
                         pinned = self.store.get(db, "server:" + server)
                     if pinned:
@@ -999,11 +1062,11 @@ class OfflineBroker:
                 elif server == self.network_server and self.network_token:
                     token = self.network_token
                     try:
-                        self._remote(server, "/auth/me", token=token, timeout=5)
-                        self._network_result(server, generation, "authenticated")
+                        self._remote(server, "/auth/me", token=token, timeout=5 if OFFLINE_OPERATIONS_ENABLED else 10)
+                        self._network_result(server, generation, "authenticated", duration_ms=(time.monotonic() - started) * 1000)
                     except BrokerError as error:
                         if error.status in {401, 403} and generation == self.network_generation and token == self.network_token:
-                            self._network_result(server, generation, "refused")
+                            self._network_result(server, generation, "refused", error="HTTP_" + str(error.status))
                             revoked = True
                     except ConnectionError:
                         pass
