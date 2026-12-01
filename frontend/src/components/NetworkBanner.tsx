@@ -17,7 +17,7 @@ export default function NetworkBanner() {
   } = useNetwork();
 
   if (desktopOffline.writesEnabled === false) {
-    return journal?.network_outage ? <p role="status" className="no-print px-5 py-1 text-xs text-slate-500">Reconnexion automatique… Le panier est conservé.</p> : null;
+    return journal?.network_outage ? <p role="status" className="no-print px-5 py-1 text-xs text-slate-500">Connexion au serveur…</p> : null;
   }
 
   return (

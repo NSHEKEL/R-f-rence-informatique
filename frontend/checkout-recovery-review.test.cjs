@@ -17,7 +17,7 @@ function setup(overrides = {}) {
   const context = vm.createContext({
     axios, serverCheckout: helper.createServerCheckout(storage, 'shop:1'), cart: [], customer: null, customerQuery: '', note: '', discount: 0, payment: 'Espèces', legs: {}, paidAmount: 0, priceMode: 'detail', gift: false,
     setCart: value => { restored.cart = value; }, setCustomer: value => { restored.customer = value; }, setCustomerQuery: value => { restored.customerQuery = value; }, setNote() {}, setDiscount() {}, setPayment() {}, setLegs() {}, setPaidAmount() {}, setPriceMode() {}, setGift() {},
-    checkoutId: { current: '' }, setError: value => errors.push(value), setSaving() {}, setUnconfirmed() {}, apiErrorMessage: detail => detail, finishSale() {}, resetCart() {}, loadProducts() {}, loadSession() {}, ...overrides,
+    serverSending: { current: false }, checkoutId: { current: '' }, setError: value => errors.push(value), setSaving() {}, setUnconfirmed() {}, apiErrorMessage: detail => detail, finishSale() {}, resetCart() {}, loadProducts() {}, loadSession() {}, ...overrides,
   });
   vm.runInContext(compile(handler), context);
   return { context, values, restored, errors, send: payload => { context.payload = payload; return vm.runInContext('submitServerCheckout(payload)', context); } };

@@ -62,6 +62,8 @@ function setup({ online = false, locked = false, rows = [product], pageRows = [p
   evaluate(readFileSync(`${__dirname}/src/api/client.ts`, 'utf8').replaceAll('import.meta.env.VITE_API_URL', 'undefined'), context);
   let enqueue;
   Object.assign(context, { api: output.default, axios, products: pageRows, filtered: pageRows, scanCodes, stockLimit, allowNegativeStock: false,
+    searching: { current: false }, saving: false, unconfirmed: false, serverCheckout: { hasPending: () => false },
+    lookupPosCode: async code => (await output.default.get(`/products/by-code/${encodeURIComponent(code)}`, { headers: { 'X-Easygest-POS': '1' } })).data,
     readPosteSettings: () => ({ scanner_auto_add: true }),
     useScanner: (callback, onError) => { enqueue = scanQueue(callback, onError); },
     setQuery: value => { context.query = value; }, setProducts: callback => { context.products = callback(context.products); },

@@ -118,7 +118,8 @@ api.interceptors.request.use(async (config) => {
 
 api.interceptors.response.use(
   async (response) => {
-    if (desktopOffline.available() && !desktopOffline.state().locked && response.config.method === "get" && response.config.headers["X-Easygest-Journal"] !== "1") {
+    const posScan = response.config.headers["X-Easygest-POS"] === "1" && response.config.url?.startsWith("/products/by-code/");
+    if (!posScan && desktopOffline.available() && !desktopOffline.state().locked && response.config.method === "get" && response.config.headers["X-Easygest-Journal"] !== "1") {
       await desktopOffline.command("remember", { path: response.config.url || "", data: response.data, access_token: String(response.config.headers.Authorization || "").replace(/^Bearer /, "") }).catch(() => {});
     }
     return response;

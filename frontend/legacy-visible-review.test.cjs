@@ -28,7 +28,7 @@ test('legacy originals and reconciliation are visible only in Settings, never on
         network.journal.network_outage = outage;
         const seller = renderToStaticMarkup(React.createElement(banner.default, { role }));
         assert.doesNotMatch(seller, /ORIGINAL|1250|antérieure|rapprocher|retained|ticket/);
-        if (outage) assert.match(seller, /Reconnexion automatique/);
+        if (outage) assert.match(seller, /Connexion au serveur/);
         else assert.equal(seller, '');
       }
     }

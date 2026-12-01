@@ -59,7 +59,7 @@ test('desktop never displays offline preparation/authorization issues; the LAN a
   });
   assert.doesNotMatch(renderToStaticMarkup(React.createElement(output.default)), /Hors ligne|indisponible/);
   network.journal.network_outage = true;
-  assert.match(renderToStaticMarkup(React.createElement(output.default)), /Reconnexion automatique/);
+  assert.match(renderToStaticMarkup(React.createElement(output.default)), /Connexion au serveur/);
   network = { ...network, pendingCount: 2, syncErrors: ['Original conservé'] };
   assert.doesNotMatch(renderToStaticMarkup(React.createElement(output.default)), /antérieure|Original conservé/);
 });

@@ -59,6 +59,8 @@ test("POS scanning adds one packaging and keeps packaging and tier identities se
   state.setSelectedLine = (index) => { state.selectedLine = index; };
   state.setQuery = (query) => { state.query = query; };
   state.api = { get: async () => ({ data: product }) };
+  state.searching = { current: false }; state.saving = false; state.serverCheckout = { hasPending: () => false };
+  state.lookupPosCode = async code => (await state.api.get(`/products/by-code/${encodeURIComponent(code)}`)).data;
   state.setProducts = () => {};
   const context = vm.createContext(state);
   vm.runInContext(ts.transpileModule(functions.join("\n"), {}).outputText, context);

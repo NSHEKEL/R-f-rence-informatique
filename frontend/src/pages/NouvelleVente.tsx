@@ -47,6 +47,7 @@ import {
 } from "lucide-react";
 import api, { formatXOF, getServerUrl, localApi } from "../api/client";
 import { createServerCheckout } from "../lib/serverCheckout";
+import { lookupPosCode, startCheckoutRecovery } from "../lib/posRequests";
 import PackagingQuantity from "../components/PackagingQuantity";
 import PosProductGrid from "../components/PosProductGrid";
 import SalePrintModal from "../components/SalePrintModal";
@@ -268,6 +269,9 @@ export default function NouvelleVente() {
   const checkoutScope = JSON.stringify([getServerUrl(), user?.id]);
   const serverCheckout = useMemo(() => createServerCheckout<ServerCartDraft>(localStorage, checkoutScope), [checkoutScope]);
   const [unconfirmed, setUnconfirmed] = useState(() => serverCheckout.hasPending());
+  const serverSending = useRef(false);
+  const retryServerCheckout = useRef<() => Promise<void>>(async () => {});
+  const searching = useRef(false);
   useEffect(() => { setUnconfirmed(serverCheckout.hasPending()); }, [serverCheckout]);
   const [customerQuery, setCustomerQuery] = useState("");
   const [customer, setCustomer] = useState<Customer | null>(null);
@@ -521,23 +525,25 @@ export default function NouvelleVente() {
   }, [priceMode, allowNegativeStock]);
 
   useScanner(async (codes) => {
+    if (saving || serverCheckout.hasPending()) return;
     if (!readPosteSettings().scanner_auto_add) { setQuery(codes[0]); return; }
     setQuery("");
     for (const code of codes) {
       const cached = products.find((p) => scanCodes(p).includes(code.toLowerCase()));
       let target: Product;
       try {
-        target = (await api.get<Product>(`/products/by-code/${encodeURIComponent(code)}`, { headers: { "X-Easygest-POS": "1" } })).data;
+        target = await lookupPosCode(code);
         setProducts((rows) => rows.map((p) => p.id === target.id ? { ...target, scanned_code: undefined, scanned_label: undefined, packaging_id: undefined } : p));
       } catch (error) {
         if (axios.isAxiosError(error) && error.response?.status === 404) continue;
-        if (desktopOffline.writesEnabled === false && (desktopOffline.available() || desktopOffline.local())) throw new Error(error instanceof Error ? error.message : "Lecture impossible");
+        if (desktopOffline.writesEnabled === false) throw new Error("Lecture momentanément indisponible.");
         if (!cached || !axios.isAxiosError(error) || error.response) throw error;
         const alias = cached.barcodes?.find((b) => b.active && b.code.toLowerCase() === code.toLowerCase());
         target = { ...cached, scanned_code: code, scanned_label: alias?.label };
       }
       const packaging = target.packagings?.find((p) => p.active && p.barcode?.toLowerCase() === code.toLowerCase());
       if (stockLimit(target, allowNegativeStock) <= 0) throw new Error(`${target.name} est en rupture de stock`);
+      if (serverCheckout.hasPending()) return;
       addToCart(target, packaging?.id);
       setSelectedLine(null);
       setError("");
@@ -545,7 +551,7 @@ export default function NouvelleVente() {
       return;
     }
     throw new Error(`Aucun article pour « ${codes[0]} »`);
-  }, (error) => setError(error instanceof Error ? error.message : "Lecture impossible, vérifiez la connexion"));
+  }, (error) => setError(error instanceof Error ? error.message : "Lecture momentanément indisponible."), !saving && !unconfirmed);
 
   /**
    * Enter moves the cashier forward: each field hands the focus to the next
@@ -564,39 +570,44 @@ export default function NouvelleVente() {
 
   /** Enter validates the search: exact code first (scanner), else best match. */
   async function submitSearch() {
+    if (searching.current || saving || serverCheckout.hasPending()) return;
     const q = scanValue(query).toLowerCase();
     if (!q) return;
-    const exact = products.find(
-      (p) => scanCodes(p).includes(q) || p.name.toLowerCase() === q
-    );
-    let target = exact ?? filtered[0];
+    searching.current = true;
     try {
-      target = (await api.get<Product>(`/products/by-code/${encodeURIComponent(q)}`, { headers: { "X-Easygest-POS": "1" } })).data;
-      setProducts((rows) => rows.map((p) => p.id === target.id ? { ...target, scanned_code: undefined, scanned_label: undefined, packaging_id: undefined } : p));
-    } catch (error) {
-      if (desktopOffline.writesEnabled === false && (desktopOffline.available() || desktopOffline.local()) && (!axios.isAxiosError(error) || !error.response)) {
-        setError(error instanceof Error ? error.message : "Réponse du serveur non reçue — réessayez."); return;
+      const exact = products.find(
+        (p) => scanCodes(p).includes(q) || p.name.toLowerCase() === q
+      );
+      let target = exact ?? filtered[0];
+      try {
+        target = await lookupPosCode(q);
+        setProducts((rows) => rows.map((p) => p.id === target.id ? { ...target, scanned_code: undefined, scanned_label: undefined, packaging_id: undefined } : p));
+      } catch (error) {
+        if (desktopOffline.writesEnabled === false && (desktopOffline.available() || desktopOffline.local()) && (!axios.isAxiosError(error) || !error.response)) {
+          setError("Lecture momentanément indisponible."); return;
+        }
+        if (!axios.isAxiosError(error) || (error.response && error.response.status !== 404)) {
+          setError("Lecture impossible, vérifiez la connexion"); return;
+        }
+        if (error.response?.status === 404 && exact && scanCodes(exact).includes(q)) {
+          setError("Ce code a été remplacé ou retiré. Rechargez le catalogue."); return;
+        }
       }
-      if (!axios.isAxiosError(error) || (error.response && error.response.status !== 404)) {
-        setError("Lecture impossible, vérifiez la connexion"); return;
+      if (!target) {
+        setError(`Aucun article pour « ${query.trim()} »`);
+        return;
       }
-      if (error.response?.status === 404 && exact && scanCodes(exact).includes(q)) {
-        setError("Ce code a été remplacé ou retiré. Rechargez le catalogue."); return;
+      if (stockLimit(target, allowNegativeStock) <= 0) {
+        setError(`${target.name} est en rupture de stock`);
+        return;
       }
-    }
-    if (!target) {
-      setError(`Aucun article pour « ${query.trim()} »`);
-      return;
-    }
-    if (stockLimit(target, allowNegativeStock) <= 0) {
-      setError(`${target.name} est en rupture de stock`);
-      return;
-    }
-    const packaging = target.packagings?.find((p) => p.active && p.barcode?.trim().toLowerCase() === q);
-    addToCart(target, packaging?.id);
-    setFlash(`${target.name} ajouté`);
-    window.setTimeout(() => setFlash(""), 1500);
-    setQuery("");
+      const packaging = target.packagings?.find((p) => p.active && p.barcode?.trim().toLowerCase() === q);
+      if (serverCheckout.hasPending()) return;
+      addToCart(target, packaging?.id);
+      setFlash(`${target.name} ajouté`);
+      window.setTimeout(() => setFlash(""), 1500);
+      setQuery("");
+    } finally { searching.current = false; }
   }
 
   function setLinePrice(lineIndex: number, value: string) {
@@ -783,6 +794,8 @@ export default function NouvelleVente() {
   }
 
   async function submitServerCheckout(payload?: SalePayload) {
+    if (serverSending.current) return;
+    serverSending.current = true;
     setSaving(true);
     setError("");
     try {
@@ -823,21 +836,27 @@ export default function NouvelleVente() {
       resetCart();
       void Promise.allSettled([loadProducts(), loadSession()]);
     } catch (error) {
-      setError(axios.isAxiosError(error) && error.response
+      if (!serverCheckout.hasPending()) setError(axios.isAxiosError(error) && error.response
         ? apiErrorMessage(error.response.data?.detail, "Vente non confirmée par le serveur.")
-        : error instanceof Error && !axios.isAxiosError(error) ? error.message : `${error instanceof Error ? error.message : "Réponse du serveur non reçue."} Aucun reçu émis. Le panier est conservé ; réessayez pour rejouer uniquement le ticket original.`);
+        : error instanceof Error ? error.message : "Vente non enregistrée.");
     } finally {
+      serverSending.current = false;
       setUnconfirmed(serverCheckout.hasPending());
       setSaving(false);
     }
   }
 
+  retryServerCheckout.current = () => submitServerCheckout();
+  useEffect(() => {
+    if (!unconfirmed || desktopOffline.writesEnabled !== false) return;
+    return startCheckoutRecovery(() => retryServerCheckout.current(), () => serverCheckout.hasPending());
+  }, [unconfirmed, serverCheckout]);
+
   async function checkout() {
     // A double Enter (or a scanner that sends two returns) must never open
     // two sales: while one encaissement is running, the next press is ignored.
-    if (saving) return;
-    if (desktopOffline.writesEnabled === false && (desktopOffline.available() || desktopOffline.local()) && serverCheckout.hasPending()) {
-      await submitServerCheckout();
+    if (saving || !session) return;
+    if (desktopOffline.writesEnabled === false && serverCheckout.hasPending()) {
       return;
     }
     if (cart.length === 0) {
@@ -887,7 +906,7 @@ export default function NouvelleVente() {
               .map(([method, amount]) => ({ method, amount }))
           : undefined,
     };
-    if (desktopOffline.writesEnabled === false && (desktopOffline.available() || desktopOffline.local())) {
+    if (desktopOffline.writesEnabled === false) {
       await submitServerCheckout(payload);
       return;
     }
@@ -972,8 +991,7 @@ export default function NouvelleVente() {
    */
   function parkCart() {
     if (saving) return;
-    if (desktopOffline.writesEnabled === false && (desktopOffline.available() || desktopOffline.local()) && serverCheckout.hasPending()) {
-      setError("Vente envoyée non confirmée : rejouez le ticket original avant de mettre un panier en attente.");
+    if (desktopOffline.writesEnabled === false && serverCheckout.hasPending()) {
       return;
     }
     if (cart.length === 0) return;
@@ -1001,8 +1019,7 @@ export default function NouvelleVente() {
   /** Brings a parked ticket back into the cart and frees its slot. */
   function resumeCart(id: string) {
     if (saving) return;
-    if (desktopOffline.writesEnabled === false && (desktopOffline.available() || desktopOffline.local()) && serverCheckout.hasPending()) {
-      setError("Vente envoyée non confirmée : rejouez le ticket original avant de reprendre un panier en attente.");
+    if (desktopOffline.writesEnabled === false && serverCheckout.hasPending()) {
       return;
     }
     const entry = readParked().find((p) => p.id === id);
@@ -1260,10 +1277,7 @@ export default function NouvelleVente() {
         </Link>
       </div>
 
-      {unconfirmed && desktopOffline.available() && desktopOffline.writesEnabled === false && <div role="alert" className="bg-amber-50 px-5 py-3 text-sm text-amber-950">
-        Vente envoyée non confirmée : aucun autre encaissement avant confirmation. Le ticket original sera rejoué sans les modifications du panier ou du paiement ; le panier affiché sera vidé après confirmation.
-        <button className="btn ml-3" disabled={saving} onClick={() => void submitServerCheckout()}>Rejouer le ticket original</button>
-      </div>}
+      <fieldset disabled={saving || unconfirmed} className="contents">
       {/* Barre d'actions rapides */}
       <div className="flex gap-2 overflow-x-auto border-b border-slate-200 bg-white px-4 py-1.5">
         {quickActions.map((action) => (
@@ -1766,7 +1780,7 @@ export default function NouvelleVente() {
               ref={validateRef}
               className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-emerald-600 py-2 text-sm font-bold text-white transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
               onClick={checkout}
-              disabled={saving || cart.length === 0}
+              disabled={saving || !session || cart.length === 0}
               title="Valider la vente (Entrée)"
             >
               <ReceiptText size={18} />
@@ -2151,6 +2165,7 @@ export default function NouvelleVente() {
       </Modal>
 
       {mixedTarget && <PosMixedEditor product={mixedTarget.product} tier={mixedTarget.line.price_tier || "detail"} packagingId={mixedTarget.line.packaging_id} quantity={mixedTarget.line.quantity} discount={mixedTarget.line.discount || 0} error={error} onClose={() => setMixedTarget(null)} onConfirm={applyMixed} />}
+      </fieldset>
       <div className="fixed right-3 top-16 z-40 max-h-[40vh] w-[min(36rem,calc(100vw-1.5rem))] overflow-y-auto">{automaticTickets.map((sale) => <AutomaticReceipt key={sale.id} sale={sale} company={company} config={printing.receipt} kick={receiptKick()} onPrinted={(opened) => { if (!opened) openDrawer(); }} onDone={() => setAutomaticTickets((tickets) => tickets.filter((ticket) => ticket.id !== sale.id))} />)}</div>
       {lastSale && <SalePrintModal key={lastSale.reference} sale={lastSale} company={company} config={printing.receipt.printer_name?.trim() ? printing.receipt : { ...printing.receipt, auto_print: false }} kick={receiptKick()} onPrinted={(opened) => { if (!opened) openDrawer(); }} onClose={() => { setLastSale(null); searchRef.current?.focus(); }} />}
     </div>

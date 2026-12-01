@@ -83,9 +83,11 @@ test("typed QR search prefers current server codes, rejects stale codes and keep
     let error = "", query = scenario === "empty" ? "" : scenario === "new" ? "NEW-QR" : "OLD-QR";
     const cached = { ...product, barcodes: [{ code: "OLD-QR", active: true }] };
     const state = { exports, products: [cached], filtered: [cached], query, scanValue: (v) => v, scanCodes: (p) => p.barcodes.map((b) => b.code.toLowerCase()),
+      searching: { current: false }, saving: false, serverCheckout: { hasPending: () => false },
       api: { get: async () => { if (scenario === "new") return { data: { ...product, barcodes: [{ code: "NEW-QR", active: true }] } }; throw { response: scenario === "offline" ? undefined : { status: scenario === "forbidden" ? 403 : 404 } }; } },
       axios: { isAxiosError: () => true }, setProducts: () => {}, stockLimit: (p) => p.quantity, allowNegativeStock: false,
       setError: (v) => { error = v; }, addToCart: (p) => added.push(p), setFlash() {}, setQuery() {}, window: { setTimeout() {} } };
+    state.lookupPosCode = async code => (await state.api.get(`/products/by-code/${encodeURIComponent(code)}`)).data;
     vm.runInNewContext(code, state);
     await exports.run();
     assert.equal(added.length, ["new", "offline"].includes(scenario) ? 1 : 0, scenario);

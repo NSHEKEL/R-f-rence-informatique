@@ -20,6 +20,7 @@ test('variant scans do not attribute the next catalogue tile to the earlier vari
     const product = { id: 1, name: 'Article', quantity: 20, barcodes: [{ code: 'VAR', label: 'Variante', active: true }] };
     const scanned = { ...product, scanned_code: 'VAR', scanned_label: 'Variante', packaging_id: null };
     const state = { products: [product], filtered: [product], query: 'VAR', cart: [], priceMode: 'detail',
+      searching: { current: false }, saving: false, serverCheckout: { hasPending: () => false }, lookupPosCode: async () => scanned,
       api: { get: async () => ({ data: scanned }) }, readPosteSettings: () => ({ scanner_auto_add: true }),
       scanValue: (v) => v, scanCodes: () => ['var'], withPackaging: (p) => p, stockLimit: (p) => p.quantity,
       allowNegativeStock: false, lastAdded: { current: null }, setSelectedLine() {}, setError() {}, setFlash() {},
