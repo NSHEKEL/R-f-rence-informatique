@@ -258,8 +258,9 @@ export default function NouvelleVente() {
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [session, setSession] = useState<CashSessionDetail | null>(null);
   const [tillLoaded, setTillLoaded] = useState(false);
-  const [sessionError, setSessionError] = useState("");
+  const [sessionUnverified, setSessionUnverified] = useState(false);
   const [dayClosed, setDayClosed] = useState(false);
+  const readingSession = useRef(false);
 
   const [query, setQuery] = useState("");
   const [cart, setCart] = useState<CartLine[]>([]);
@@ -358,6 +359,8 @@ export default function NouvelleVente() {
 
 
   const loadSession = useCallback(async () => {
+    if (readingSession.current) return;
+    readingSession.current = true;
     try {
       const [current, today] = await Promise.all([
         api.get<CashSessionDetail | null>("/cash-sessions/current"),
@@ -365,10 +368,11 @@ export default function NouvelleVente() {
       ]);
       setSession(current.data);
       setDayClosed(Boolean(today.data?.closed_at));
-      setSessionError("");
-    } catch (error) {
-      if (desktopOffline.writesEnabled === false && (desktopOffline.available() || desktopOffline.local())) setSessionError((error instanceof Error ? error.message : "État de la caisse non vérifié.") + " Ne rouvrez pas la caisse.");
+      setSessionUnverified(false);
+    } catch {
+      setSessionUnverified(true);
     } finally {
+      readingSession.current = false;
       setTillLoaded(true);
     }
   }, []);
@@ -378,6 +382,12 @@ export default function NouvelleVente() {
   }, [loadProducts, version]);
 
   useEffect(() => { void loadSession(); }, [loadSession, sharedVersion, online]);
+
+  useEffect(() => {
+    if (!sessionUnverified) return;
+    const timer = window.setInterval(() => void loadSession(), 5000);
+    return () => window.clearInterval(timer);
+  }, [sessionUnverified, loadSession]);
 
   useEffect(() => {
     let alive = true;
@@ -1190,22 +1200,22 @@ export default function NouvelleVente() {
     },
   ];
 
-  if (tillLoaded && !session) {
+  if (tillLoaded && !session && !sessionUnverified) {
     return (
       <div className="flex h-full items-center justify-center p-8">
         <div className="card max-w-md space-y-3 p-8 text-center">
           <h2 className="text-lg font-bold text-slate-900">
-            {sessionError || (dayClosed
+            {dayClosed
               ? "Votre caisse est fermée pour aujourd'hui"
-              : "Votre caisse n'est pas ouverte")}
+              : "Votre caisse n'est pas ouverte"}
           </h2>
           <p className="text-sm text-slate-500">
-            {sessionError ? "La caisse sera relue automatiquement au retour du serveur." : dayClosed
+            {dayClosed
               ? "La caisse ne se rouvre pas le même jour : les ventes reprendront à la prochaine ouverture."
               : "Ouvrez votre caisse pour enregistrer des ventes. L'ouverture se fait une seule fois par jour."}
           </p>
           <Link className="btn-primary inline-flex" to="/caisse">
-            {sessionError || dayClosed ? "Voir ma caisse" : "Ouvrir ma caisse"}
+            {dayClosed ? "Voir ma caisse" : "Ouvrir ma caisse"}
           </Link>
         </div>
       </div>

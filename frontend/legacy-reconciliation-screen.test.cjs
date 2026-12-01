@@ -11,7 +11,7 @@ test('server-only admin can resolve received conflicts without enabling or prepa
     const exports = {};
     const code = ts.transpileModule(fs.readFileSync(`${__dirname}/src/components/OfflineSettings.tsx`, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText;
     vm.runInNewContext(code, { exports, require: name => name === 'react' ? { ...React, useState: initial => [Array.isArray(initial) ? [{ id: 'old', kind: 'sale', state: 'conflict', user_id: 1, result: { reason: 'Original retained' } }] : initial, () => {}] }
-      : name === 'react/jsx-runtime' ? require(name) : name.includes('AuthContext') ? { useAuth: () => ({ isAdmin: admin }) } : {} });
+      : name === './ReconciliationStatus' ? { __esModule: true, default: () => null } : name === 'react/jsx-runtime' ? require(name) : name.includes('AuthContext') ? { useAuth: () => ({ isAdmin: admin }) } : {} });
     const html = renderToStaticMarkup(React.createElement(exports.default, { reconciliationOnly: true }));
     if (admin) {
       assert.match(html, /Vérifier et réessayer/);

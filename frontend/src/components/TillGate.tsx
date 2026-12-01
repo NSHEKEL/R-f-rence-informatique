@@ -27,13 +27,7 @@ export default function TillGate() {
     <button type="button" className="btn-secondary mt-2" onClick={() => void retryLocalRecovery()}>Réessayer la reprise</button>
   </aside>;
 
-  if (loading || !can("caisse")) return null;
-  if (readError) return <aside role="alert" className="fixed bottom-4 right-4 z-50 max-w-lg rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950 shadow-lg">
-    <p className="font-semibold">État de la caisse non vérifié</p>
-    <p className="mt-1">{readError}</p>
-    <p className="mt-1">Ne rouvrez pas la caisse et ne ressaisissez pas les ventes.</p>
-    <button type="button" className="btn-secondary mt-2" onClick={() => void refresh()}>Réessayer la lecture</button>
-  </aside>;
+  if (loading || readError || !can("caisse")) return null;
   if (session || dayClosed) return null;
 
   async function openTill() {

@@ -59,9 +59,9 @@ test('desktop never displays offline preparation/authorization issues; the LAN a
   });
   assert.doesNotMatch(renderToStaticMarkup(React.createElement(output.default)), /Hors ligne|indisponible/);
   network.journal.network_outage = true;
-  assert.match(renderToStaticMarkup(React.createElement(output.default)), /Serveur local indisponible/);
+  assert.match(renderToStaticMarkup(React.createElement(output.default)), /Reconnexion automatique/);
   network = { ...network, pendingCount: 2, syncErrors: ['Original conservé'] };
-  assert.match(renderToStaticMarkup(React.createElement(output.default)), /antérieure|Original conservé/);
+  assert.doesNotMatch(renderToStaticMarkup(React.createElement(output.default)), /antérieure|Original conservé/);
 });
 
 test('cached broker authentication is never an API adapter; slow LAN budgets are 10s and real denials are logged', async () => {

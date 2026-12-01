@@ -1,7 +1,6 @@
 import { CloudOff, RefreshCw, Wifi, X } from "lucide-react";
 import { useNetwork } from "../context/NetworkContext";
 import { desktopOffline } from "../lib/desktopOffline";
-import { pendingSales, rejectedSales } from "../lib/offline";
 
 /** Connection state shown on every screen, with the offline ticket count. */
 export default function NetworkBanner() {
@@ -17,23 +16,8 @@ export default function NetworkBanner() {
     dismissRejectedSale,
   } = useNetwork();
 
-  if (desktopOffline.writesEnabled === false && (desktopOffline.available() || desktopOffline.local())) {
-    const legacy = [...pendingSales(), ...rejectedSales()];
-    return <div className="no-print space-y-2 px-5 pt-4 lg:px-7">
-      {journal?.network_outage && <div role="status" className="rounded-xl bg-amber-100 px-4 py-3 text-sm font-semibold text-amber-900">Serveur local indisponible — reconnexion automatique… Le panier est conservé.</div>}
-      {pendingCount > 0 && <p className="text-xs text-amber-800">{pendingCount} opération(s) antérieure(s) à rapprocher — originaux conservés.</p>}
-      {syncErrors.length > 0 && <p role="status" className="text-sm text-red-700">{syncErrors.join(" ; ")}</p>}
-      {legacy.length > 0 && <details className="rounded-xl border border-amber-200 px-4 py-2 text-xs">
-        <summary>{legacy.length} ancien(s) ticket(s) à vérifier sur ce poste — originaux conservés</summary>
-        <p>Faites vérifier ces pièces par l'administrateur pour régularisation. Aucun envoi automatique : vérifiez une éventuelle vente déjà enregistrée avant toute ressaisie.</p>
-        <ul>{legacy.map((entry, index) => <li key={index}>{entry.snapshot.reference} — total {entry.snapshot.total}{entry.reason && ` — ${entry.reason}`}</li>)}</ul>
-      </details>}
-      {Boolean(journal?.to_review?.length) && <details className="rounded-xl border border-amber-200 px-4 py-2 text-xs">
-        <summary>{journal!.to_review!.length} ancien(s) ticket(s) du journal à vérifier</summary>
-        <ul>{journal!.to_review!.map((row) => <li key={row.id}>{row.reference} — {row.reason}</li>)}</ul>
-        <p>Originaux conservés ; vérifiez une éventuelle ressaisie avant toute régularisation.</p>
-      </details>}
-    </div>;
+  if (desktopOffline.writesEnabled === false) {
+    return journal?.network_outage ? <p role="status" className="no-print px-5 py-1 text-xs text-slate-500">Reconnexion automatique… Le panier est conservé.</p> : null;
   }
 
   return (
@@ -46,7 +30,7 @@ export default function NetworkBanner() {
       </div>}
       <div className={`flex items-center gap-2 text-xs font-medium ${online ? "text-emerald-700" : "text-amber-800"}`}>
         {online ? <Wifi size={13} /> : <CloudOff size={13} />}
-        {online ? "Connecté" : serverReachable ? "Serveur joignable — poste non autorisé" : desktopOffline.available() && desktopOffline.writesEnabled === false ? "Serveur local indisponible — reconnexion automatique…" : "Hors ligne"}
+        {online ? "Connecté" : serverReachable ? "Serveur joignable — poste non autorisé" : "Hors ligne"}
         {journal?.last_synced && pendingCount === 0 && <span>— Synchronisation terminée à {new Date(journal.last_synced).toLocaleTimeString("fr-FR")}</span>}
         {syncErrors.length > 0 && <span className="text-red-700">— Erreur de synchronisation</span>}
         {online && !justReconnected && pendingCount > 0 && <span>— {pendingCount} élément(s) en attente de synchronisation</span>}
@@ -58,7 +42,7 @@ export default function NetworkBanner() {
         <div className="flex items-center gap-3 rounded-xl bg-amber-100 px-4 py-3 text-sm font-semibold text-amber-900">
           <CloudOff size={18} />
           <span>
-            {desktopOffline.available() && desktopOffline.writesEnabled === false ? "Serveur local indisponible — reconnexion automatique… Aucun nouvel encaissement local. Le panier reste conservé." : "Hors ligne — stock possiblement non actualisé. Les opérations validées sont conservées sur ce poste jusqu'à leur confirmation par le serveur."}
+            Hors ligne — stock possiblement non actualisé. Les opérations validées sont conservées sur ce poste jusqu'à leur confirmation par le serveur.
           </span>
           {pendingCount > 0 && (
             <span className="ml-auto flex items-center gap-1.5 rounded-lg bg-amber-200 px-2.5 py-1 text-xs">

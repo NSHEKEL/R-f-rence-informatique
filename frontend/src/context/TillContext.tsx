@@ -60,6 +60,7 @@ export function TillProvider({ children }: { children: React.ReactNode }) {
   const account = useRef(accountKey);
   account.current = accountKey;
   const [loadedFor, setLoadedFor] = useState<string | null>(null);
+  const reading = useRef(new Set<string>());
 
   const refresh = useCallback(async () => {
     if (!user || !can("caisse")) {
@@ -71,6 +72,8 @@ export function TillProvider({ children }: { children: React.ReactNode }) {
       sessionAccount.current = accountKey;
       return;
     }
+    if (reading.current.has(accountKey)) return;
+    reading.current.add(accountKey);
     try {
       const [open, today] = await Promise.all([
         api.get<CashSessionDetail | null>("/cash-sessions/current"),
@@ -86,6 +89,7 @@ export function TillProvider({ children }: { children: React.ReactNode }) {
       const failure = error as { message?: string; response?: { data?: unknown; status?: number } };
       setReadError(apiErrorMessage(failure?.response?.data, failure?.message || "Lecture de la caisse impossible") + (failure?.response?.status ? ` (HTTP ${failure.response.status})` : ""));
     } finally {
+      reading.current.delete(accountKey);
       if (account.current === accountKey) { setLoading(false); setLoadedFor(accountKey); }
     }
   }, [user, can, accountKey]);
@@ -98,11 +102,17 @@ export function TillProvider({ children }: { children: React.ReactNode }) {
     return () => { window.clearInterval(timer); window.removeEventListener("ri:offline-state", changed); };
   }, [refresh]);
 
+  useEffect(() => {
+    if (!readError) return;
+    const timer = window.setInterval(() => void refresh(), 5000);
+    return () => window.clearInterval(timer);
+  }, [readError, refresh]);
+
   const value = useMemo<TillState>(
     () => ({
       session: sessionAccount.current === accountKey ? session : null,
       dayClosed: sessionAccount.current === accountKey && dayClosed,
-      loading: loading || loadedFor !== accountKey,
+      loading: loading || loadedFor !== accountKey || (Boolean(readError) && sessionAccount.current !== accountKey),
       readError,
       selling: user?.role !== "vendeur" || (sessionAccount.current === accountKey && session !== null),
       refresh,
