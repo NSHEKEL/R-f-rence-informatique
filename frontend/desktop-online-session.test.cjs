@@ -55,7 +55,7 @@ test('desktop never displays offline preparation/authorization issues; the LAN a
   let network = { online: false, pendingCount: 0, syncErrors: [], journal: { locked: true, issue: { message: 'Hors ligne expiré' }, network_outage: false } };
   const output = {};
   vm.runInNewContext(compile(source('components/NetworkBanner.tsx')), { exports: output,
-    require: name => name === 'react/jsx-runtime' ? require(name) : name === '../context/NetworkContext' ? { useNetwork: () => network } : name === '../lib/desktopOffline' ? { desktopOffline: { writesEnabled: false, available: () => true, local: () => true } } : {},
+    require: name => name === 'react/jsx-runtime' ? require(name) : name === '../context/NetworkContext' ? { useNetwork: () => network } : name === '../lib/offline' ? { pendingSales: () => [], rejectedSales: () => [] } : name === '../lib/desktopOffline' ? { desktopOffline: { writesEnabled: false, available: () => true, local: () => true } } : {},
   });
   assert.doesNotMatch(renderToStaticMarkup(React.createElement(output.default)), /Hors ligne|indisponible/);
   network.journal.network_outage = true;
