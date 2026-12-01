@@ -5,7 +5,7 @@ import { apiErrorMessage } from "../lib/apiErrors";
 
 interface EventRow { id: string; kind: string; state: string; user_id: number; user_deleted?: boolean; result: { reason?: string }; }
 
-export default function OfflineSettings() {
+export default function OfflineSettings({ reconciliationOnly = false }: { reconciliationOnly?: boolean }) {
   const { isAdmin } = useAuth();
   const [enabled, setEnabled] = useState(true);
   const [hours, setHours] = useState(24);
@@ -14,11 +14,15 @@ export default function OfflineSettings() {
   const [message, setMessage] = useState("");
   useEffect(() => {
     if (!isAdmin) return;
+    if (reconciliationOnly) {
+      void api.get<EventRow[]>("/offline/events").then((rows) => setEvents(rows.data)).catch(() => setMessage("Ces réglages nécessitent le serveur."));
+      return;
+    }
     void Promise.all([api.get("/settings/company"), api.get("/offline/identity"), api.get<EventRow[]>("/offline/events")]).then(([company, identity, rows]) => {
       setEnabled(company.data.offline_enabled ?? true); setHours(company.data.offline_authorization_hours ?? 24);
       setFingerprint(identity.data.fingerprint); setEvents(rows.data);
     }).catch(() => setMessage("Ces réglages nécessitent le serveur."));
-  }, [isAdmin]);
+  }, [isAdmin, reconciliationOnly]);
   if (!isAdmin) return null;
   async function save() {
     try {
@@ -46,12 +50,14 @@ export default function OfflineSettings() {
     } catch { setMessage("Classement refusé ; l'original reste conservé."); }
   }
   return <section className="card space-y-4 p-6">
-    <h3 className="font-bold">Postes vendeurs hors ligne</h3>
+    <h3 className="font-bold">{reconciliationOnly ? "Rapprochement des opérations antérieures" : "Postes vendeurs hors ligne"}</h3>
+    {!reconciliationOnly && <>
     <label className="flex gap-2 text-sm"><input type="checkbox" checked={enabled} onChange={(event) => setEnabled(event.target.checked)} />Autoriser le mode hors ligne après connexion serveur</label>
     <label className="label">Validité depuis le dernier login serveur (heures)<input className="input" type="number" min={1} max={8760} value={hours} onChange={(event) => setHours(Number(event.target.value))} /></label>
     <p className="text-xs text-amber-800">24 h par défaut ; 168 h = 7 jours. Un compte désactivé ne peut pas être révoqué à distance tant que le poste n'a aucun réseau. Une longue durée augmente ce risque.</p>
     <button className="btn-primary" onClick={save}>Enregistrer la politique hors ligne</button>
     <div className="rounded-xl bg-slate-50 p-3 text-xs"><p className="font-semibold">Empreinte du serveur à comparer lors de la préparation unique d'un poste par l'administrateur</p><code className="break-all">{fingerprint || "Indisponible hors ligne"}</code><p>Le vendeur ne règle rien ensuite : il utilise son identifiant et son mot de passe habituels.</p></div>
+    </>}
     {message && <p className="text-sm" role="status">{message}</p>}
     <details><summary className="cursor-pointer text-sm font-semibold">Opérations reçues des postes ({events.filter((row) => !["applied", "reviewed"].includes(row.state)).length} à vérifier)</summary>
       <ul className="mt-2 max-h-64 space-y-2 overflow-auto text-xs">{events.map((row) => <li key={row.id} className="rounded border p-2">{row.kind} · vendeur {row.user_id} · {row.state}<code className="ml-2 break-all">{row.id}</code>{row.result.reason && <p>{row.result.reason}</p>}{!["applied", "reviewed"].includes(row.state) && <><button className="btn-secondary mt-1" onClick={() => resolve(row)}>Vérifier et réessayer</button>{row.user_deleted && <button className="btn-secondary ml-2 mt-1" onClick={() => review(row)}>Classer vérifié (compte supprimé)</button>}</>}</li>)}</ul>

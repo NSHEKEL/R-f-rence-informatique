@@ -609,7 +609,7 @@ export default function Settings() {
       <fieldset disabled={!tabEditable} className="min-w-0 space-y-6">
       {tab === "depots" && <DepotSettings />}
       {tab === "poste" && <WorkstationSettings />}
-      {tab === "reseau" && desktopOffline.writesEnabled !== false && <OfflineSettings />}
+      {tab === "reseau" && <OfflineSettings reconciliationOnly={desktopOffline.writesEnabled === false} />}
       {tab === "tarifs" && <CatalogPriceSettings />}
       {(["articles", "fiscalite", "peripheriques", "caisse"] as string[]).includes(tab || "") && <div className="card space-y-4 p-6">
         <h3 className="font-bold">{visibleTabs.find((item) => item.key === tab)?.label}</h3>
