@@ -777,7 +777,7 @@ export default function NouvelleVente() {
     setError("");
     try {
       const sale = await serverCheckout.send(payload, async (original) => (await api.post<Sale>("/sales", original, { timeout: 15000 })).data, {
-        draft: { cart, customer, customerQuery, note, discount, payment, legs, paidAmount, priceMode, gift },
+        draft: { cart: cart.map((line) => ({ ...line, product: { ...line.product, image: "" }, sourceProduct: line.sourceProduct ? { ...line.sourceProduct, image: "" } : undefined })), customer, customerQuery, note, discount, payment, legs, paidAmount, priceMode, gift },
         restore: async (original, saved) => {
           if (!saved) {
             const rows = (await api.get<Product[]>("/products/pos")).data;
