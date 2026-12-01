@@ -40,3 +40,28 @@ test('three large photos do not exceed ticket storage quota; exact payload survi
   assert.equal(requests[0], requests[1]);
   assert.equal(app.values.size, 0);
 });
+
+test('old refused tickets restore existing or deleted customers; transport failure preserves recovery', async () => {
+  for (const outcome of ['found', 'deleted', 'network', 'none']) {
+    const gets = [], customer = { id: 7, name: 'Original customer' };
+    const app = setup({ withPackaging: product => product, api: {
+      post: async () => { throw new axios.AxiosError('refused', 'ERR_BAD_REQUEST', undefined, undefined, { status: 409, data: { detail: 'Packaging changed' } }); },
+      get: async path => {
+        gets.push(path);
+        if (path === '/products/pos') return { data: [{ id: 1 }] };
+        assert.equal(path, '/customers/7');
+        if (outcome === 'deleted') throw new axios.AxiosError('deleted', 'ERR_BAD_REQUEST', undefined, undefined, { status: 404 });
+        if (outcome === 'network') throw new axios.AxiosError('network');
+        return { data: customer };
+      },
+    } });
+    app.values.set('ri_server_checkout:' + encodeURIComponent('shop:1'), JSON.stringify({ client_id: 'original', items: [{ product_id: 1, quantity: 0.5 }], customer_id: outcome === 'none' ? null : 7 }));
+    await app.send();
+    assert.equal(app.context.serverCheckout.hasPending(), outcome === 'network');
+    if (outcome !== 'network') {
+      assert.equal(app.restored.cart[0].quantity, 0.5);
+      assert.equal(app.restored.customer?.id ?? null, outcome === 'found' ? 7 : null);
+    }
+    assert.equal(gets.includes('/customers/7'), outcome !== 'none');
+  }
+});

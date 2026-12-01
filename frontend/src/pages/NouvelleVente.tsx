@@ -786,7 +786,14 @@ export default function NouvelleVente() {
               if (!product) throw new Error("Article du ticket introuvable : original conservé, vérification administrateur nécessaire.");
               return { product: withPackaging(product, item.packaging_id), sourceProduct: product, quantity: item.quantity, price: item.unit_price, discount: item.discount, scanned_code: item.scanned_code, packaging_id: item.packaging_id, packaging_divisor: item.packaging_divisor, price_tier: item.price_tier, packagingQuantity: item.packaging_quantity, pieceQuantity: item.piece_quantity };
             });
-            const originalCustomer = original.customer_id ? (await api.get<Customer>(`/customers/${original.customer_id}`)).data : null;
+            let originalCustomer: Customer | null = null;
+            if (original.customer_id) {
+              try {
+                originalCustomer = (await api.get<Customer>(`/customers/${original.customer_id}`)).data;
+              } catch (error) {
+                if (!axios.isAxiosError(error) || error.response?.status !== 404) throw error;
+              }
+            }
             saved = { cart: restored, customer: originalCustomer, customerQuery: originalCustomer?.name || "", note: original.note, discount: original.discount, payment: original.payment_method, legs: Object.fromEntries((original.payments || []).map((leg) => [leg.method, leg.amount])), paidAmount: original.paid_amount, priceMode: original.price_mode as PriceMode, gift: original.is_gift || false };
           }
           setCart(saved.cart);

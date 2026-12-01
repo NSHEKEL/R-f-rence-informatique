@@ -51,6 +51,18 @@ def create_customer(
     return customer
 
 
+@router.get("/{customer_id}", response_model=CustomerOut)
+def get_customer(
+    customer_id: int,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+):
+    customer = db.query(Customer).get(customer_id)
+    if not customer:
+        raise HTTPException(status_code=404, detail="Client introuvable")
+    return customer
+
+
 @router.put("/{customer_id}", response_model=CustomerOut)
 def update_customer(
     customer_id: int,
