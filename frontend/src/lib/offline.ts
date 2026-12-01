@@ -346,6 +346,10 @@ export function flushPendingSales(): Promise<SyncResult> {
 }
 
 async function syncPendingSales(): Promise<SyncResult> {
+  if (desktopOffline.writesEnabled === false && (desktopOffline.available() || desktopOffline.local())) {
+    await desktopOffline.importLegacy();
+    return { synced: 0, rejected: [] };
+  }
   const queue = pendingSales();
   if (queue.length === 0) return { synced: 0, rejected: [] };
   const scope = saleScope();
