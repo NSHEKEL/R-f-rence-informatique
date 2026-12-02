@@ -84,6 +84,7 @@ for _env in _env_files:
     load_dotenv(_env, override=False)
 from app import escpos, printing  # noqa: E402
 from app.version import APP_NAME, APP_VERSION  # noqa: E402
+from app.server_power import prevent_server_sleep  # noqa: E402
 
 _boot("imports ok")
 
@@ -371,6 +372,7 @@ class DesktopApi:
         the page can fall back on the browser printer.
         """
         try:
+            started = time.perf_counter()
             data = json.loads(payload)
             problem = self._printer_problem(str(data.get("printer", "")))
             if problem:
@@ -398,13 +400,26 @@ class DesktopApi:
                 isinstance(value, int)
             )
             stream = escpos.build(lines, bool(data.get("cut", True)), line_spacing=data.get('line_spacing')) * copies
+            logging.getLogger(__name__).warning("PRINT_TIMING stage=raw_render duration_ms=%.3f", (time.perf_counter() - started) * 1000)
             if kick:
                 stream += kick
             escpos.send(stream, str(data.get("printer", "")))
+        except escpos.PrintUnavailable as error:
+            return "UNAVAILABLE:" + str(error)
         except Exception as error:  # noqa: BLE001 - no printer, bad driver...
             traceback.print_exc()
             return str(error) or "Impression directe indisponible"
+        finally:
+            logging.getLogger(__name__).warning("PRINT_TIMING stage=native_raw duration_ms=%.3f", (time.perf_counter() - started) * 1000)
         return ""
+
+    def print_metrics(self, payload: str) -> None:
+        try:
+            data = json.loads(payload)
+            duration = max(0.0, min(float(data["duration_ms"]), 3600000.0))
+            logging.getLogger(__name__).warning("PRINT_TIMING stage=frontend_render duration_ms=%.3f", duration)
+        except (ValueError, KeyError, TypeError):
+            return
 
     def print_page(
         self, width_mm: float, height_mm: float, margin_mm: float
@@ -443,6 +458,7 @@ class DesktopApi:
             traceback.print_exc()
             return False
 
+        started = time.perf_counter()
         problem = self._printer_problem(printer_name)
         if problem:
             logging.getLogger(__name__).warning("Impression HTML — %s", problem)
@@ -502,6 +518,8 @@ class DesktopApi:
         except Exception:  # noqa: BLE001
             log.exception("Impression HTML — échec")
             return False
+        finally:
+            log.warning("PRINT_TIMING stage=html_native duration_ms=%.3f", (time.perf_counter() - started) * 1000)
 
     def toggle_fullscreen(self) -> bool:
         """Full screen for the counter: the web API alone cannot resize the
@@ -781,6 +799,7 @@ def main() -> None:
     if not SELFTEST:
         _auto_update()
     port, started = _start_backend(DEFAULT_PORT, reuse=not SELFTEST)
+    prevent_server_sleep(not SELFTEST and (HEADLESS or HOST not in {"127.0.0.1", "localhost", "::1"}))
     url = f"http://127.0.0.1:{port}"
 
     if SELFTEST:

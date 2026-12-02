@@ -143,6 +143,7 @@ jobs:
             dist/EasyGestRecuperation.exe
             dist/EasyGest.apk
           name: EasyGest ${{ github.ref_name }}
+          body_path: docs/MIGRATION_SERVEUR.md
           body: |
             **EasyGest — gestion de vente et de stock.**
 
@@ -462,6 +463,7 @@ jobs:
             const tag = context.ref.replace('refs/tags/', '');
             const { owner, repo } = context.repo;
             const { data: release } = await github.rest.repos.getReleaseByTag({ owner, repo, tag });
+            if (!release.body?.includes('Faire du PC vendeur le serveur EasyGest')) throw new Error('Procédure de migration absente du corps de la release');
             const expected = ['EasyGest.apk', 'EasyGest.exe', 'EasyGestAdmin.exe', 'EasyGestAdmin_Setup.exe', 'EasyGestRecuperation.exe', 'EasyGest_Setup.exe', 'EasyGest_Setup_x86.exe', 'EasyGest_x86.exe'].sort();
             const assets = release.assets.map(({ name, size, state, browser_download_url }) => ({ name, size, state, browser_download_url })).sort((a, b) => a.name.localeCompare(b.name));
             const names = assets.map(asset => asset.name).sort();

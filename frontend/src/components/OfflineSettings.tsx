@@ -3,6 +3,7 @@ import api from "../api/client";
 import { useAuth } from "../context/AuthContext";
 import { apiErrorMessage } from "../lib/apiErrors";
 import ReconciliationStatus from "./ReconciliationStatus";
+import ReceiptQueueSettings from "./ReceiptQueueSettings";
 
 interface EventRow { id: string; kind: string; state: string; user_id: number; user_deleted?: boolean; result: { reason?: string }; }
 
@@ -53,6 +54,7 @@ export default function OfflineSettings({ reconciliationOnly = false }: { reconc
   return <section className="card space-y-4 p-6">
     <h3 className="font-bold">{reconciliationOnly ? "Rapprochement des opérations antérieures" : "Postes vendeurs hors ligne"}</h3>
     <ReconciliationStatus />
+    <ReceiptQueueSettings />
     {!reconciliationOnly && <>
     <label className="flex gap-2 text-sm"><input type="checkbox" checked={enabled} onChange={(event) => setEnabled(event.target.checked)} />Autoriser le mode hors ligne après connexion serveur</label>
     <label className="label">Validité depuis le dernier login serveur (heures)<input className="input" type="number" min={1} max={8760} value={hours} onChange={(event) => setHours(Number(event.target.value))} /></label>

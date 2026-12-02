@@ -45,8 +45,8 @@ import {
   X,
 } from "lucide-react";
 import api, { formatXOF, getServerUrl, localApi } from "../api/client";
-import { createServerCheckout } from "../lib/serverCheckout";
-import { lookupPosCode, startCheckoutRecovery } from "../lib/posRequests";
+import { localReceiptQueue, provisionalReference } from "../lib/receiptQueue";
+import { lookupPosCode } from "../lib/posRequests";
 import PackagingQuantity from "../components/PackagingQuantity";
 import PosProductGrid from "../components/PosProductGrid";
 import SalePrintModal from "../components/SalePrintModal";
@@ -142,18 +142,6 @@ interface CartLine {
   discount?: number;
 }
 
-interface ServerCartDraft {
-  cart: CartLine[];
-  customer: Customer | null;
-  customerQuery: string;
-  note: string;
-  discount: number;
-  payment: string;
-  legs: Record<string, number>;
-  paidAmount: number;
-  priceMode: PriceMode;
-  gift: boolean;
-}
 
 /** Price actually charged for a cart line. */
 function linePrice(line: CartLine, _mode: PriceMode): number {
@@ -266,12 +254,7 @@ export default function NouvelleVente() {
   const [cart, setCart] = usePosNavigationState<CartLine[]>(navigationScope, "cart", []);
   const checkoutId = useRef("");
   const checkoutScope = JSON.stringify([getServerUrl(), user?.id]);
-  const serverCheckout = useMemo(() => createServerCheckout<ServerCartDraft>(localStorage, checkoutScope), [checkoutScope]);
-  const [unconfirmed, setUnconfirmed] = useState(() => serverCheckout.hasPending());
-  const serverSending = useRef(false);
-  const retryServerCheckout = useRef<() => Promise<void>>(async () => {});
   const searching = useRef(false);
-  useEffect(() => { setUnconfirmed(serverCheckout.hasPending()); }, [serverCheckout]);
   const [customerQuery, setCustomerQuery] = usePosNavigationState(navigationScope, "customer-query", "");
   const [customer, setCustomer] = usePosNavigationState<Customer | null>(navigationScope, "customer", null);
   const [payment, setPayment] = usePosNavigationState(navigationScope, "payment", PAYMENTS[0]);
@@ -497,7 +480,7 @@ export default function NouvelleVente() {
   }, [priceMode, allowNegativeStock]);
 
   useScanner(async (codes) => {
-    if (saving || serverCheckout.hasPending()) return;
+    if (saving) return;
     if (!readPosteSettings().scanner_auto_add) { setQuery(codes[0]); return; }
     setQuery("");
     for (const code of codes) {
@@ -515,7 +498,6 @@ export default function NouvelleVente() {
       }
       const packaging = target.packagings?.find((p) => p.active && p.barcode?.toLowerCase() === code.toLowerCase());
       if (stockLimit(target, allowNegativeStock) <= 0) throw new Error(`${target.name} est en rupture de stock`);
-      if (serverCheckout.hasPending()) return;
       addToCart(target, packaging?.id);
       setSelectedLine(null);
       setError("");
@@ -523,7 +505,7 @@ export default function NouvelleVente() {
       return;
     }
     throw new Error(`Aucun article pour « ${codes[0]} »`);
-  }, (error) => setError(error instanceof Error ? error.message : "Lecture momentanément indisponible."), !saving && !unconfirmed);
+  }, (error) => setError(error instanceof Error ? error.message : "Lecture momentanément indisponible."), !saving);
 
   /**
    * Enter moves the cashier forward: each field hands the focus to the next
@@ -542,7 +524,7 @@ export default function NouvelleVente() {
 
   /** Enter validates the search: exact code first (scanner), else best match. */
   async function submitSearch() {
-    if (searching.current || saving || serverCheckout.hasPending()) return;
+    if (searching.current || saving) return;
     const q = scanValue(query).toLowerCase();
     if (!q) return;
     searching.current = true;
@@ -574,7 +556,6 @@ export default function NouvelleVente() {
         return;
       }
       const packaging = target.packagings?.find((p) => p.active && p.barcode?.trim().toLowerCase() === q);
-      if (serverCheckout.hasPending()) return;
       addToCart(target, packaging?.id);
       setFlash(`${target.name} ajouté`);
       window.setTimeout(() => setFlash(""), 1500);
@@ -765,72 +746,11 @@ export default function NouvelleVente() {
     if (!printing.receipt.auto_print || !printing.receipt.printer_name?.trim()) openDrawer();
   }
 
-  async function submitServerCheckout(payload?: SalePayload) {
-    if (serverSending.current) return;
-    serverSending.current = true;
-    setSaving(true);
-    setError("");
-    try {
-      const sale = await serverCheckout.send(payload, async (original) => (await api.post<Sale>("/sales", original, { timeout: 15000 })).data, {
-        draft: { cart: cart.map((line) => ({ ...line, product: { ...line.product, image: "" }, sourceProduct: line.sourceProduct ? { ...line.sourceProduct, image: "" } : undefined })), customer, customerQuery, note, discount, payment, legs, paidAmount, priceMode, gift },
-        restore: async (original, saved) => {
-          if (!saved) {
-            const rows = (await api.get<Product[]>("/products/pos")).data;
-            const restored = original.items.map((item): CartLine => {
-              const product = rows.find((row) => row.id === item.product_id);
-              if (!product) throw new Error("Article du ticket introuvable : original conservé, vérification administrateur nécessaire.");
-              return { product: withPackaging(product, item.packaging_id), sourceProduct: product, quantity: item.quantity, price: item.unit_price, discount: item.discount, scanned_code: item.scanned_code, packaging_id: item.packaging_id, packaging_divisor: item.packaging_divisor, price_tier: item.price_tier, packagingQuantity: item.packaging_quantity, pieceQuantity: item.piece_quantity };
-            });
-            let originalCustomer: Customer | null = null;
-            if (original.customer_id) {
-              try {
-                originalCustomer = (await api.get<Customer>(`/customers/${original.customer_id}`)).data;
-              } catch (error) {
-                if (!axios.isAxiosError(error) || error.response?.status !== 404) throw error;
-              }
-            }
-            saved = { cart: restored, customer: originalCustomer, customerQuery: originalCustomer?.name || "", note: original.note, discount: original.discount, payment: original.payment_method, legs: Object.fromEntries((original.payments || []).map((leg) => [leg.method, leg.amount])), paidAmount: original.paid_amount, priceMode: original.price_mode as PriceMode, gift: original.is_gift || false };
-          }
-          setCart(saved.cart);
-          setCustomer(saved.customer);
-          setCustomerQuery(saved.customerQuery);
-          setNote(saved.note);
-          setDiscount(saved.discount);
-          setPayment(saved.payment);
-          setLegs(saved.legs);
-          setPaidAmount(saved.paidAmount);
-          setPriceMode(saved.priceMode);
-          setGift(saved.gift);
-          checkoutId.current = original.client_id;
-        },
-      });
-      finishSale(sale);
-      resetCart();
-      void Promise.allSettled([loadProducts(), loadSession()]);
-    } catch (error) {
-      if (!serverCheckout.hasPending()) setError(axios.isAxiosError(error) && error.response
-        ? apiErrorMessage(error.response.data?.detail, "Vente non confirmée par le serveur.")
-        : error instanceof Error ? error.message : "Vente non enregistrée.");
-    } finally {
-      serverSending.current = false;
-      setUnconfirmed(serverCheckout.hasPending());
-      setSaving(false);
-    }
-  }
-
-  retryServerCheckout.current = () => submitServerCheckout();
-  useEffect(() => {
-    if (!unconfirmed || desktopOffline.writesEnabled !== false) return;
-    return startCheckoutRecovery(() => retryServerCheckout.current(), () => serverCheckout.hasPending());
-  }, [unconfirmed, serverCheckout]);
 
   async function checkout() {
     // A double Enter (or a scanner that sends two returns) must never open
     // two sales: while one encaissement is running, the next press is ignored.
     if (saving || !session) return;
-    if (desktopOffline.writesEnabled === false && serverCheckout.hasPending()) {
-      return;
-    }
     if (cart.length === 0) {
       setError("Le panier est vide.");
       return;
@@ -879,7 +799,18 @@ export default function NouvelleVente() {
           : undefined,
     };
     if (desktopOffline.writesEnabled === false) {
-      await submitServerCheckout(payload);
+      try {
+        const snapshot = offlineSale(provisionalReference(payload.client_id), cart, customer, gift ? "Cadeau" : payment, note, user?.name ?? "", priceMode, discount, gift ? 0 : paidAmount, payload.payments, gift);
+        snapshot.created_by = user ?? snapshot.created_by;
+        snapshot.receipt_footer = company?.receipt_footer ?? "";
+        await localReceiptQueue(checkoutScope).enqueue({ payload, sale: snapshot, company, config: printing.receipt, kick: receiptKick() });
+        resetCart();
+        searchRef.current?.focus();
+      } catch (error) {
+        console.error("Ticket non persisté : panier conservé", error);
+      } finally {
+        setSaving(false);
+      }
       return;
     }
     const credit = !gift && (payload.payment_method.toLowerCase().includes("crédit") || payload.payments?.some(leg => leg.method.toLowerCase().includes("crédit")));
@@ -963,9 +894,6 @@ export default function NouvelleVente() {
    */
   function parkCart() {
     if (saving) return;
-    if (desktopOffline.writesEnabled === false && serverCheckout.hasPending()) {
-      return;
-    }
     if (cart.length === 0) return;
     const entry: ParkedCart = {
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -991,9 +919,6 @@ export default function NouvelleVente() {
   /** Brings a parked ticket back into the cart and frees its slot. */
   function resumeCart(id: string) {
     if (saving) return;
-    if (desktopOffline.writesEnabled === false && serverCheckout.hasPending()) {
-      return;
-    }
     const entry = readParked().find((p) => p.id === id);
     if (!entry) return;
     // Drop lines whose product vanished or no longer has enough stock.
@@ -1244,7 +1169,7 @@ export default function NouvelleVente() {
         </Link>
       </div>
 
-      <fieldset disabled={saving || unconfirmed} className="contents">
+      <fieldset disabled={saving} className="contents">
       {/* Barre d'actions rapides */}
       <div className="flex gap-2 overflow-x-auto border-b border-slate-200 bg-white px-4 py-1.5">
         {quickActions.map((action) => (

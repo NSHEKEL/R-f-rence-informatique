@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
 
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
 from sqlalchemy import null, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -35,11 +36,30 @@ from ..units import base_quantity, prices, snapshot, selected_packaging, resolve
 from ..profits import financials
 from .. import stock
 from ..product_codes import scanned_product
+from ..auth import require_admin
 
 router = APIRouter(prefix="/api/sales", tags=["sales"])
 
 
 MAX_REFERENCE_ATTEMPTS = 5
+
+
+class ReceiptReconciliation(BaseModel):
+    payload: SaleCreate
+    user_id: int
+
+
+@router.post("/reconcile-receipt", response_model=SaleOut)
+def reconcile_receipt(payload: ReceiptReconciliation, db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+    cashier = db.get(User, payload.user_id)
+    if not cashier or not cashier.is_active or not has_permission(db, cashier, "vente_nouvelle"):
+        raise HTTPException(409, "Le vendeur d'origine doit être actif et autorisé. Original conservé.")
+    sale = create_sale(payload.payload, db, cashier)
+    db.add(SecurityLog(event="rapprochement_ticket_provisoire", user_id=admin.id,
+        identifier=admin.email, success=True,
+        detail=json.dumps({"client_id": payload.payload.client_id, "sale_id": sale.id, "cashier_id": cashier.id})))
+    db.commit()
+    return sale
 
 
 def sale_output(sale, db, user):

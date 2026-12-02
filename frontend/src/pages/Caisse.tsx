@@ -3,7 +3,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import axios from "axios";
 import { Link } from "react-router-dom";
 import { CheckCircle2, Lock, Printer, ShoppingCart, Unlock, Wallet } from "lucide-react";
-import api, { formatXOF } from "../api/client";
+import api, { formatXOF, getServerUrl } from "../api/client";
+import { flushReceipts, receiptEntries } from "../lib/receiptQueue";
+import { durableReceiptStorage } from "../lib/receiptStorage";
 import type { CashMovement, CashSession, CashSessionDetail, ReceiptFormat } from "../types";
 import CashTicket, { type CashTicketKind } from "../components/CashTicket";
 import ZReport, { type ZReportData } from "../components/ZReport";
@@ -149,6 +151,11 @@ export default function Caisse() {
     setSaving(true);
     setError("");
     try {
+      await flushReceipts().catch(() => {});
+      if ((await receiptEntries(durableReceiptStorage())).some((entry) => JSON.parse(entry.scope)[0] === getServerUrl() && entry.payload.cash_session_id === closeSessionId && ["pending", "refused"].includes(entry.state))) {
+        setError("Clôture différée : des tickets de cette caisse restent à transmettre ou à rapprocher dans Paramètres.");
+        return;
+      }
       const res = await api.post<CashSessionDetail>("/cash-sessions/close", {
         cash_session_id: closeSessionId,
         closing_balance: Number(countedBalance) || 0,
@@ -165,6 +172,8 @@ export default function Caisse() {
     } catch (err) {
       if (axios.isAxiosError(err)) {
         setError(apiErrorMessage(err.response?.data?.detail, "Impossible de fermer la caisse"));
+      } else {
+        setError("Clôture non confirmée : vérifiez la file de tickets dans Paramètres. Originaux conservés.");
       }
     } finally {
       setSaving(false);

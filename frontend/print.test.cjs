@@ -85,9 +85,9 @@ test("automatic cash documents keep native success and failure controlled withou
   assert.equal(failed.calls.removed, 1);
 });
 
-test("selected system ticket font uses the Windows page printer, not fixed-font RAW", async () => {
+test("thermal tickets prefer RAW even when a system font was previously selected", async () => {
   let printed = 0;
-  const ctx = setup({ print_to: async () => { printed++; return true; }, print_ticket: () => assert.fail('system fonts cannot use RAW') });
+  const ctx = setup({ print_to: () => assert.fail('RAW must be preferred'), print_ticket: async () => { printed++; return ''; } });
   assert.equal(await ctx.printReceipt('80mm', { ...receipt, font_family: 'Consolas', font_size: 14, use_system_font: true }), false);
   assert.equal(printed, 1);
   assert.equal(ctx.root.style.fontFamily, '"Consolas"');
@@ -198,6 +198,13 @@ test("thermal without RAW uses the same named HTML target", async () => {
   assert.equal(args[0], 58);
   assert.equal(args[3], receipt.printer_name);
   assert.equal(ctx.calls.dialogs, 0);
+});
+
+test("RAW unavailable before any write may fall back once to the same named HTML target", async () => {
+  let raw = 0, html = 0;
+  const ctx = setup({ print_ticket: async () => { raw++; return 'UNAVAILABLE:RAW unsupported'; }, print_to: async (_w, _h, _m, printer) => { html++; assert.equal(printer, receipt.printer_name); return true; } });
+  await ctx.printReceipt('80mm', receipt, [], { controlled: true });
+  assert.equal(raw, 1); assert.equal(html, 1); assert.equal(ctx.calls.dialogs, 0); assert.equal(ctx.calls.alerts.length, 0);
 });
 
 test("explicit document dialog mode remains available in the browser", async () => {

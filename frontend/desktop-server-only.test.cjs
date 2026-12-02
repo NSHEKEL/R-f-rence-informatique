@@ -94,29 +94,16 @@ test('failed cart restoration retains the saved ticket instead of discarding it'
   assert.equal(checkout.hasPending(), true);
 });
 
-test('the actual replay handler restores an editable cart after reload and a definitive packaging refusal', async () => {
-  const page = ts.createSourceFile('NouvelleVente.tsx', fs.readFileSync(`${__dirname}/src/pages/NouvelleVente.tsx`, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-  let source;
-  function visit(node) { if (ts.isFunctionDeclaration(node) && node.name?.text === 'submitServerCheckout') source = node.getText(page); ts.forEachChild(node, visit); }
-  visit(page);
-  const disk = storage(), checkout = helper.createServerCheckout(disk, 'shop:cashier');
-  const saved = { cart: [{ product: { id: 1, name: 'Original' }, quantity: 2 }], customer: null, customerQuery: '', note: 'Original note', discount: 0, payment: 'Espèces', legs: {}, paidAmount: 100, priceMode: 'detail', gift: false };
-  await assert.rejects(checkout.send(payload, async () => { throw Error('response lost'); }, { draft: saved, restore() {} }));
-  const restored = {};
-  const context = vm.createContext({
-    axios, serverCheckout: helper.createServerCheckout(disk, 'shop:cashier'), cart: [], customer: null, customerQuery: '', note: '', discount: 0, payment: 'Mixte', legs: {}, paidAmount: 0, priceMode: 'detail', gift: false,
-    api: { post: async () => { throw new axios.AxiosError('packaging', 'ERR_BAD_REQUEST', undefined, undefined, { status: 409, data: { detail: 'Conditionnement modifié' } }); } },
-    setCart: value => { restored.cart = value; }, setCustomer() {}, setCustomerQuery() {}, setNote: value => { restored.note = value; }, setDiscount() {}, setPayment: value => { restored.payment = value; }, setLegs() {}, setPaidAmount() {}, setPriceMode() {}, setGift() {},
-    serverSending: { current: false }, checkoutId: { current: '' }, setError() {}, setSaving() {}, setUnconfirmed() {}, apiErrorMessage: detail => detail,
-    finishSale() { assert.fail('A refusal must never issue a receipt'); },
-  });
-  vm.runInContext(compile(source), context);
-  await vm.runInContext('submitServerCheckout()', context);
-  assert.equal(JSON.stringify(restored.cart), JSON.stringify(saved.cart));
-  assert.equal(restored.note, saved.note);
-  assert.equal(restored.payment, saved.payment);
-  assert.equal(context.checkoutId.current, payload.client_id);
-  assert.equal(checkout.hasPending(), false);
+test('a migrated uncertain original is retained for reconciliation after a definitive refusal', async () => {
+  const { queueLibrary, storage } = require('./receipt-queue-harness.cjs');
+  const disk = storage();
+  const original = { payload, draft: { cart: [{ product: { id: 1 }, quantity: 2 }], note: 'Original note' } };
+  disk.setItem('ri_server_checkout:' + encodeURIComponent('shop:7'), JSON.stringify(original));
+  const queue = queueLibrary.createReceiptQueue(disk, 'shop:7');
+  await queue.drain(async () => { throw { response: { status: 409, data: { detail: 'Conditionnement modifié' } } }; });
+  const [saved] = await queue.entries();
+  assert.equal(saved.state, 'refused'); assert.equal(saved.legacy.draft.note, 'Original note');
+  assert.equal(saved.legacy.draft.cart[0].quantity, 2);
 });
 
 test('desktop cash and scan always use LAN transport even with an active old journal; no fallback on outage', async () => {
@@ -155,48 +142,21 @@ test('desktop cash and scan always use LAN transport even with an active old jou
   assert.equal((await output.default.post('/cash-sessions/close', { cash_session_id: 42 })).data.id, 42);
 });
 
-test('real checkout keeps its cart on outage and never calls a local receipt path', async () => {
-  const page = ts.createSourceFile('NouvelleVente.tsx', fs.readFileSync(`${__dirname}/src/pages/NouvelleVente.tsx`, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-  const functions = [];
-  function visit(node) { if (ts.isFunctionDeclaration(node) && ['checkout', 'submitServerCheckout'].includes(node.name?.text)) functions.push(node.getText(page)); ts.forEachChild(node, visit); }
-  visit(page);
-  const disk = storage(), receipts = [], errors = [], posted = [];
-  let down = true, reset = 0;
-  const context = vm.createContext({
-    axios, api: { post: async (_, body) => { posted.push(JSON.stringify(body)); if (down) throw new axios.AxiosError('down'); return { data: { reference: 'SERVER' } }; } },
-    desktopOffline: { writesEnabled: false, available: () => true }, serverCheckout: helper.createServerCheckout(disk, 'shop:1'),
-    serverSending: { current: false }, saving: false, cart: [{ product: { id: 1 }, quantity: 1 }], gift: false, payment: 'Crédit', legs: {}, total: 100, customerQuery: '',
-    checkoutId: { current: '' }, newClientId: () => 'stable', customer: null, session: { id: 42 },
-    priceMode: 'detail', note: '', discount: 0, paidAmount: 100, linePrice: () => 100, priceWillBeSaved: () => false,
-    setError: message => errors.push(message), setSaving() {}, setUnconfirmed() {},
-    finishSale: receipt => receipts.push(receipt), resetCart: () => { reset++; }, loadProducts() {}, loadSession() {},
-  });
-  vm.runInContext(compile(functions.join('\n')), context);
-  await vm.runInContext('checkout()', context);
-  assert.equal(reset, 0);
-  assert.equal(receipts.length, 0);
-  assert.equal(errors.at(-1), '');
-  context.payment = 'Espèces'; down = false;
-  await vm.runInContext('submitServerCheckout()', context);
-  assert.equal(posted[0], posted[1]);
-  assert.equal(receipts[0].reference, 'SERVER');
-  assert.equal(reset, 1);
+test('real checkout persists and prints locally without enabling the old offline journal', async () => {
+  const { checkoutHarness } = require('./receipt-queue-harness.cjs');
+  const app = checkoutHarness(); await app.click();
+  assert.equal(app.context.cart.length, 0); assert.equal(app.native.length, 1);
+  assert.equal((await app.queue.entries())[0].state, 'pending');
+  await assert.rejects(app.queue.drain(async () => { throw Error('server unavailable'); }));
+  assert.equal((await app.queue.entries())[0].state, 'pending');
+  assert.ok(app.errors.every(message => message === ''));
 });
 
-test('an unresolved server sale cannot be parked or replaced by a resumed ticket', () => {
-  const page = ts.createSourceFile('NouvelleVente.tsx', fs.readFileSync(`${__dirname}/src/pages/NouvelleVente.tsx`, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-  const functions = [];
-  function visit(node) { if (ts.isFunctionDeclaration(node) && ['parkCart', 'resumeCart'].includes(node.name?.text)) functions.push(node.getText(page)); ts.forEachChild(node, visit); }
-  visit(page);
-  const errors = [], disk = storage(), checkout = helper.createServerCheckout(disk, 'shop:1');
-  disk.setItem('ri_server_checkout:' + encodeURIComponent('shop:1'), JSON.stringify(payload));
-  const context = vm.createContext({
-    saving: false, serverCheckout: checkout, desktopOffline: { writesEnabled: false, available: () => true },
-    cart: [{ product: { id: 1 } }], customer: null, customerQuery: '', note: '', discount: 0, payment: 'Espèces', legs: {},
-    readParked: () => [], setError: error => errors.push(error), localStorage: { setItem() { assert.fail('Unresolved sale must not be parked'); } },
-    resetCart() { assert.fail('Unresolved sale must not lose its cart'); }, setParked() {}, setFlash() {}, PARK_KEY: 'parked', window: { setTimeout() {} },
-  });
-  vm.runInContext(compile(functions.join('\n')), context);
-  vm.runInContext('parkCart(); resumeCart("old")', context);
-  assert.equal(errors.length, 0);
+test('the next sale stays editable despite an unresolved provisional ticket', async () => {
+  const { checkoutHarness } = require('./receipt-queue-harness.cjs');
+  const app = checkoutHarness(); await app.click();
+  app.context.cart = [{ product: { id: 2 }, quantity: 1 }];
+  await app.click();
+  assert.equal((await app.queue.entries()).length, 2); assert.equal(app.native.length, 2);
+  assert.notEqual((await app.queue.entries())[0].payload.client_id, (await app.queue.entries())[1].payload.client_id);
 });

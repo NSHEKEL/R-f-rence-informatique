@@ -32,16 +32,6 @@ function manualClock() {
   return { timers, setTimeout(fn, ms) { const id = ++next; timers.set(id, { fn, ms }); return id; }, clearTimeout(id) { timers.delete(id); },
     async tick() { const [id, { fn, ms }] = timers.entries().next().value; assert.equal(ms, 5000); timers.delete(id); fn(); await flush(); } };
 }
-function checkoutContext(api, extra = {}) {
-  const disk = new Map(), errors = [], receipts = [], cart = [{ product: { id: 1 }, quantity: 1 }];
-  const storage = { getItem: key => disk.get(key) ?? null, setItem: (key, value) => disk.set(key, value), removeItem: key => disk.delete(key) };
-  const context = vm.createContext({ axios, api, serverCheckout: checkoutLibrary.createServerCheckout(storage, 'shop:7'),
-    serverSending: { current: false }, cart, customer: null, customerQuery: '', note: '', discount: 0, payment: 'Espèces', legs: {}, paidAmount: 100, priceMode: 'detail', gift: false,
-    checkoutId: { current: '' }, setError: value => errors.push(value), setSaving() {}, setUnconfirmed() {}, apiErrorMessage: detail => detail,
-    finishSale: sale => receipts.push(sale), resetCart: () => cart.splice(0), loadProducts() {}, loadSession() {}, ...extra });
-  evaluate(functions.submitServerCheckout, context);
-  return { context, disk, errors, receipts, cart, send: payload => { context.payload = payload; return evaluate('submitServerCheckout(payload)', context); } };
-}
 
 test('physical scan and focused Enter retry transient failures silently and add exactly once', async () => {
   for (const physical of [true, false]) {
@@ -92,7 +82,7 @@ test('confirmed receipt starts printing without waiting for a stalled remote log
     react: { useEffect: fn => effects.push(fn), useRef: initial => ({ current: initial }), useState: initial => [initial, () => {}], useSyncExternalStore: () => false },
     'react/jsx-runtime': { jsx() {}, jsxs() {} }, '../lib/printJob': runner, './Receipt': { default: () => null },
     '../lib/print': { printReceipt: async () => { commands.push(performance.now()); return true; } },
-  }, { document: { getElementById: () => ({ cloneNode: () => ({ style: { removeProperty() {} }, querySelectorAll: () => [
+  }, { performance, document: { getElementById: () => ({ cloneNode: () => ({ style: { removeProperty() {} }, querySelectorAll: () => [
     { complete: false, src: 'http://slow-server/logo', decode: () => assert.fail('must not wait for remote logo') },
     { complete: true, src: 'data:image/png;base64,cached', decode: async () => {} },
   ], remove() {} }) }), body: { appendChild() {} } } });
@@ -103,78 +93,36 @@ test('confirmed receipt starts printing without waiting for a stalled remote log
   console.log(`POS_SLOW_SERVER_PRINT_OK remote_logo_stalled=true confirmation_to_print_call_ms=${(commands[0] - confirmed).toFixed(1)} server_round_trips=0`);
 });
 
-test('automatic recovery preserves the cart and exact sale through lost commit responses; confirms and prints only once', async () => {
-  const clock = manualClock(), history = [], committed = new Map();
-  let calls = 0;
-  const app = checkoutContext({ post: async (_, payload) => {
-    history.push(JSON.stringify(payload)); calls++;
-    if (!committed.has(payload.client_id)) committed.set(payload.client_id, { id: 10, reference: 'SERVER' });
-    if (calls < 3) throw new axios.AxiosError('response lost');
-    return { data: committed.get(payload.client_id) };
-  } });
-  const payload = { client_id: 'original', cash_session_id: 42, items: [{ product_id: 1, quantity: 1 }], payment_method: 'Espèces' };
-  await app.send(payload);
-  assert.equal(app.cart.length, 1); assert.equal(app.receipts.length, 0);
-  const cancel = requests({}, clock).startCheckoutRecovery(() => app.send(), () => app.context.serverCheckout.hasPending());
-  assert.equal(calls, 1);
-  await clock.tick(); assert.equal(app.cart.length, 1); assert.equal(app.receipts.length, 0);
-  app.context.payment = 'Crédit';
-  await clock.tick();
-  assert.equal(new Set(history).size, 1); assert.equal(committed.size, 1); assert.equal(app.receipts.length, 1);
-  assert.equal(app.cart.length, 0); assert.equal(app.disk.size, 0); assert.ok(app.errors.every(message => message === ''));
-  assert.equal(clock.timers.size, 0); cancel();
-  const stop = requests({}, clock).startCheckoutRecovery(async () => assert.fail('cancelled recovery'), () => true);
-  stop(); assert.equal(clock.timers.size, 0);
-  assert.doesNotMatch(source, /Rejouer le ticket|rejouez le ticket|réessayez pour rejouer/);
+test('immediate provisional receipt frees the POS while the server is five seconds slow', async () => {
+  const { checkoutHarness } = require('./receipt-queue-harness.cjs');
+  const app = checkoutHarness();
+  const latency = await app.click();
+  assert.equal(app.native.length, 1); assert.equal(app.context.cart.length, 0);
+  let confirmed = false;
+  const sending = app.queue.drain(async () => { await new Promise(resolve => setTimeout(resolve, 5000)); confirmed = true; return { id: 1, reference: 'VNT-1' }; });
+  assert.equal(confirmed, false);
+  app.context.cart = [{ product: { id: 2 }, quantity: 3 }];
+  await sending; await app.printPending();
+  assert.equal(app.native.length, 1);
+  assert.equal(app.context.cart[0].product.id, 2);
+  assert.ok(latency >= 0 && latency < 50);
+  console.log(`POS_IMMEDIATE_PRINT_OK server_ms=5000 click_to_print_call_ms=${latency.toFixed(2)} prints=1 late_confirmation_preserves_next_cart=true`);
 });
 
-test('no confirmed till means no checkout, receipt or local fallback, including browser seller sessions', async () => {
-  for (const session of [null, { id: 42 }]) {
-    let sent = 0;
-    const context = vm.createContext({ saving: false, session, desktopOffline: { writesEnabled: false, available: () => false, local: () => false }, serverCheckout: { hasPending: () => false },
-      cart: [{ product: { id: 1 }, quantity: 1 }], gift: false, payment: 'Espèces', legs: {}, setSaving() {}, setError() {}, checkoutId: { current: '' }, newClientId: () => 'stable',
-      customer: null, priceMode: 'detail', note: '', discount: 0, paidAmount: 100, linePrice: () => 100, priceWillBeSaved: () => false,
-      submitServerCheckout: async payload => { sent++; assert.equal(payload.cash_session_id, 42); } });
-    evaluate(functions.checkout, context);
-    await evaluate('checkout()', context);
-    assert.equal(sent, session ? 1 : 0);
-  }
+test('a missing confirmed till cannot persist or print any provisional receipt', async () => {
+  const { checkoutHarness } = require('./receipt-queue-harness.cjs');
+  const app = checkoutHarness({ session: null });
+  await app.click();
+  assert.equal((await app.queue.entries()).length, 0); assert.equal(app.native.length, 0);
+  assert.equal(app.context.cart.length, 1);
   assert.match(source, /disabled=\{saving \|\| !session \|\| cart.length === 0\}/);
 });
 
-test('normal scan and sale incur no retry delay or broker wait; confirmed receipt dispatches printing immediately', async () => {
-  const commands = [], output = {}, dependencies = { desktopOffline: { writesEnabled: false, available: () => true, local: () => true,
-    state: () => ({ locked: false, network_outage: false }), command: action => { commands.push(action); return new Promise(() => {}); } } };
-  let confirmedAt, printAt;
-  const transport = { ...axios, create: () => axios.create({ adapter: async config => {
-    await new Promise(resolve => setTimeout(resolve, 100));
-    if (config.url === '/sales') confirmedAt = performance.now();
-    return { data: config.url === '/sales' ? { id: 20, reference: 'NORMAL' } : { id: 1 }, status: 200, statusText: 'OK', headers: {}, config };
-  } }) };
-  evaluate(fs.readFileSync(`${__dirname}/src/api/client.ts`, 'utf8').replaceAll('import.meta.env.VITE_API_URL', 'undefined'), vm.createContext({ exports: output, URL,
-    localStorage: { getItem: key => key === 'ri_server_url' ? 'http://shop:8000' : 'token' }, window: {},
-    require: name => name === 'axios' ? { __esModule: true, default: transport } : dependencies }));
-  const helper = requests(output.default, { setTimeout: () => assert.fail('normal lookup must not delay') });
-  const scanStart = performance.now(); await helper.lookupPosCode('SCAN'); const scanMs = performance.now() - scanStart;
-  const runner = library('lib/printJob', {}, { performance, setTimeout, clearTimeout });
-  const effects = [];
-  const receipt = library('components/AutomaticReceipt', {
-    react: { useEffect: fn => effects.push(fn), useRef: initial => ({ current: initial }), useState: initial => [initial, () => {}], useSyncExternalStore: () => false },
-    'react/jsx-runtime': { jsx() {}, jsxs() {} }, '../lib/printJob': runner, './Receipt': { default: () => null },
-    '../lib/print': { printReceipt: async () => { printAt = performance.now(); return true; } },
-  }, { document: { getElementById: () => ({ cloneNode: () => ({ style: { removeProperty() {} }, querySelectorAll: () => [], remove() {} }) }), body: { appendChild() {} } } });
-  const app = checkoutContext(output.default, { automaticReceipt: () => true, readPosteSettings: () => ({}), printing: { receipt: { printer_name: 'TEST' } },
-    setFlash() {}, window: { setTimeout() {} }, searchRef: { current: null },
-    setAutomaticTickets: update => {
-      const [sale] = update([]);
-      receipt.default({ sale, company: null, config: { width: 80 }, kick: [], onPrinted() {}, onDone() {} });
-      effects.forEach(fn => fn());
-    }, finishSale: undefined });
-  evaluate(functions.finishSale, app.context);
-  const start = performance.now(); await app.send({ client_id: 'normal', cash_session_id: 42, items: [{ product_id: 1, quantity: 1 }] });
-  await flush();
-  const saleMs = confirmedAt - start, printMs = printAt - confirmedAt;
-  assert.ok(scanMs >= 95 && scanMs < 500); assert.ok(saleMs >= 95 && saleMs < 500);
-  assert.ok(printMs >= 0 && printMs < 50); assert.deepEqual(commands, []);
-  console.log(`POS_NORMAL_LATENCY_OK simulated_lan_ms=100 scan_ms=${scanMs.toFixed(1)} validation_ms=${saleMs.toFixed(1)} confirmation_to_print_call_ms=${printMs.toFixed(1)} broker_wait=false`);
+test('normal lookup stays near one LAN round trip while validation prints independently of that transport', async () => {
+  const { checkoutHarness } = require('./receipt-queue-harness.cjs');
+  const helper = requests({ get: async () => { await new Promise(resolve => setTimeout(resolve, 100)); return { data: { id: 1 } }; } }, { setTimeout: () => assert.fail('normal lookup must not delay') });
+  const start = performance.now(); await helper.lookupPosCode('NORMAL'); const scanMs = performance.now() - start;
+  const app = checkoutHarness(), printMs = await app.click();
+  assert.ok(scanMs >= 95 && scanMs < 500); assert.ok(printMs >= 0 && printMs < 50);
+  console.log(`POS_NORMAL_LATENCY_OK simulated_lan_ms=100 scan_ms=${scanMs.toFixed(2)} click_to_print_call_ms=${printMs.toFixed(2)}`);
 });

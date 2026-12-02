@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import base64
 import ctypes
+import logging
 import sys
+import time
 from dataclasses import dataclass
 
 from .printing import _spooler
@@ -21,6 +23,10 @@ CODEPAGE = "cp858"  # Western European with the euro sign, the printer default
 
 
 class PrintError(RuntimeError):
+    pass
+
+
+class PrintUnavailable(PrintError):
     pass
 
 
@@ -151,16 +157,17 @@ def _default_printer() -> str:
 def send(data: bytes, printer_name: str = "") -> str:
     """Write raw bytes to a Windows printer; returns the printer used."""
     if sys.platform != "win32":
-        raise PrintError("L'impression directe n'est disponible que sous Windows.")
+        raise PrintUnavailable("L'impression directe n'est disponible que sous Windows.")
+    started = time.perf_counter()
     target = printer_name.strip() or _default_printer()
     spooler = _spooler()
     handle = ctypes.c_void_p()
     if not spooler.OpenPrinterW(target, ctypes.byref(handle), None):
-        raise PrintError(f"Imprimante « {target} » introuvable.")
+        raise PrintUnavailable(f"Imprimante « {target} » introuvable.")
     try:
         info = _DocInfo("Reçu EasyGest", None, "RAW")
         if not spooler.StartDocPrinterW(handle, 1, ctypes.byref(info)):
-            raise PrintError(f"Impression refusée par « {target} ».")
+            raise PrintUnavailable(f"Impression refusée par « {target} ».")
         try:
             if not spooler.StartPagePrinter(handle):
                 raise PrintError(f"Début de page refusé par « {target} ».")
@@ -181,4 +188,5 @@ def send(data: bytes, printer_name: str = "") -> str:
             raise PrintError(f"Fin de document refusée par « {target} ».")
     finally:
         spooler.ClosePrinter(handle)
+        logging.getLogger(__name__).warning("PRINT_TIMING stage=spooler_raw duration_ms=%.3f bytes=%s", (time.perf_counter() - started) * 1000, len(data))
     return target

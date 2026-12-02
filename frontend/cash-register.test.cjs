@@ -58,6 +58,8 @@ test("Ma caisse renders a previous-day open session with closing available", asy
     compilerOptions: { module: ts.ModuleKind.CommonJS },
   }).outputText, { exports: apiErrors });
   const dependencies = {
+    '../lib/receiptQueue': { flushReceipts: async () => {}, receiptEntries: async () => [] },
+    '../lib/receiptStorage': { durableReceiptStorage: () => ({}) },
     '../lib/apiErrors': apiErrors,
     react: hooks,
     'react-router-dom': { Link: ({ to, children }) => React.createElement('a', { href: to }, children) },

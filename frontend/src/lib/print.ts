@@ -492,7 +492,7 @@ export async function printReceipt(
       extras.push(copy);
     }
   }
-  const direct = config.use_system_font ? undefined : desktopTicket();
+  const direct = desktopTicket();
   if (direct && thermal && root) {
     const payload = JSON.stringify({
       printer,
@@ -506,23 +506,20 @@ export async function printReceipt(
     extras.length = 0;
     return direct(payload).then((problem) => {
       if (!problem) return kick.length > 0;
-      if (printer || options.controlled) return failed(problem);
+      if (!String(problem).startsWith("UNAVAILABLE:") && (printer || options.controlled)) return failed(problem);
       // No thermal printer on this computer: fall back on the page printer,
       // still at the ticket geometry so the roll is not padded to a sheet.
-      const fallback = desktopPrint();
+      const targeted = desktopPrintTo();
+      const fallback = printer && targeted ? (width: number, height: number, margin: number) => targeted(width, height, margin, printer) : desktopPrint();
       if (fallback) {
         return fallback(widthMm(format), pageHeight, 0)
           .then((done) => {
-            if (!done) window.print();
+            if (!done) return failed(problem);
             return false;
           })
-          .catch(() => {
-            window.print();
-            return false;
-          });
+          .catch(failed);
       }
-      window.print();
-      return false;
+      return failed(problem);
     }).catch(failed);
   }
   const targeted = desktopPrintTo();

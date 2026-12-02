@@ -108,6 +108,7 @@ function ReceiptBody({
       )}
 
       <div className="receipt-meta">
+        {sale.pending_sync && <span className="text-xs">Réf. provisoire</span>}
         {config.show_number && (
           <>
             <span className="document-reference">Référence</span>
