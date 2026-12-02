@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState } from "react";
 import { Redo2, Undo2 } from "lucide-react";
 import api, { formatDateTime } from "../api/client";
 import type { HistoryState } from "../types";
+import { useNetwork } from "../context/NetworkContext";
+import { createBackoffPoll } from "../lib/backoffPoll";
 
 const POLL_MS = 20000;
 
@@ -13,6 +15,7 @@ const POLL_MS = 20000;
  * keep their own reversal flows.
  */
 export default function UndoRedo() {
+  const { pollingAllowed } = useNetwork();
   const [state, setState] = useState<HistoryState>({ undo: null, redo: null });
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
@@ -27,10 +30,11 @@ export default function UndoRedo() {
   }, []);
 
   useEffect(() => {
-    refresh();
-    const id = window.setInterval(refresh, POLL_MS);
-    return () => window.clearInterval(id);
-  }, [refresh]);
+    if (!pollingAllowed) return;
+    const reader = createBackoffPoll(refresh, POLL_MS);
+    void reader.refresh();
+    return () => reader.stop();
+  }, [refresh, pollingAllowed]);
 
   async function run(action: "undo" | "redo") {
     const label = (action === "undo" ? state.undo : state.redo)?.label ?? "";

@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
 import "./index.css";
 import App from "./App.tsx";
+import ReceiptQueueHost from "./components/ReceiptQueueHost";
 import { AuthProvider } from "./context/AuthContext";
 import { CompanyProvider } from "./context/CompanyContext";
 import { LicenseProvider } from "./context/LicenseContext";
@@ -13,10 +14,12 @@ import { TillProvider } from "./context/TillContext";
 import FrontendMounted from "./components/FrontendMounted";
 import ErrorBoundary from "./components/ErrorBoundary";
 import { installNumberWheelGuard } from "./lib/numberWheel";
+import { initializeDesktopOffline } from "./lib/desktopOffline";
+import { getServerUrl } from "./api/client";
 
 installNumberWheelGuard();
 
-createRoot(document.getElementById("root")!).render(
+void initializeDesktopOffline(getServerUrl).finally(() => createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <FrontendMounted>
     <ErrorBoundary>
@@ -28,6 +31,7 @@ createRoot(document.getElementById("root")!).render(
             <CompanyProvider>
               <LicenseProvider>
                 <TillProvider>
+                  <ReceiptQueueHost />
                   <App />
                 </TillProvider>
               </LicenseProvider>
@@ -40,4 +44,4 @@ createRoot(document.getElementById("root")!).render(
     </ErrorBoundary>
     </FrontendMounted>
   </StrictMode>
-);
+));

@@ -3,6 +3,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -12,6 +13,8 @@ import { cacheRead, cacheWrite } from "../lib/offline";
 import type { CompanySettings, PrintingConfig } from "../types";
 import { mergePrinting } from "../lib/printStyle";
 import { applyPosteDrawer, restorePosteSettings } from "../lib/poste";
+import { useNetwork } from "./NetworkContext";
+import { useAuth } from "./AuthContext";
 
 export const COMPANY_CACHE_KEY = "company";
 export const PRINTING_CACHE_KEY = "printing";
@@ -152,6 +155,9 @@ export function applyPostePrinters(config: PrintingConfig): PrintingConfig {
 }
 
 export function CompanyProvider({ children }: { children: ReactNode }) {
+  const { pollingAllowed } = useNetwork();
+  const { user } = useAuth();
+  const reloading = useRef<Promise<void> | null>(null);
   const [, updatePoste] = useState(0);
   useEffect(() => {
     const refresh = () => updatePoste((value) => value + 1);
@@ -160,7 +166,7 @@ export function CompanyProvider({ children }: { children: ReactNode }) {
     return () => window.removeEventListener("easygest-poste-changed", refresh);
   }, []);
   const [company, setCompanyState] = useState<CompanySettings | null>(() =>
-    cacheRead<CompanySettings>(COMPANY_CACHE_KEY)
+    (() => { const saved = cacheRead<CompanySettings>(COMPANY_CACHE_KEY); return saved ? { ...saved, logo: cacheRead<string>("receipt-logo") || saved.logo } : null; })()
   );
 
   const [printing, setPrintingState] = useState<PrintingConfig>(() =>
@@ -170,6 +176,7 @@ export function CompanyProvider({ children }: { children: ReactNode }) {
   const setCompany = useCallback((next: CompanySettings) => {
     setCompanyState(next);
     cacheWrite(COMPANY_CACHE_KEY, next);
+    cacheWrite("receipt-logo", next.logo || "");
   }, []);
 
   const setPrinting = useCallback((next: PrintingConfig) => {
@@ -178,26 +185,26 @@ export function CompanyProvider({ children }: { children: ReactNode }) {
     cacheWrite(PRINTING_CACHE_KEY, merged);
   }, []);
 
-  const reload = useCallback(async () => {
-    try {
-      const res = await api.get<CompanySettings>("/settings/company");
-      setCompany(res.data);
-    } catch {
-      /* offline: keep the cached branding */
-    }
-    try {
-      const res = await api.get<PrintingConfig>("/settings/printing");
-      setPrinting(res.data);
-    } catch {
-      /* offline, or a server older than the printing module */
-    }
+  const reload = useCallback(() => {
+    if (reloading.current) return reloading.current;
+    const pending = Promise.allSettled([
+      api.get<CompanySettings>("/settings/company").then((res) => setCompany(res.data)),
+      api.get<PrintingConfig>("/settings/printing").then((res) => setPrinting(res.data)),
+    ]).then(() => {}).finally(() => { if (reloading.current === pending) reloading.current = null; });
+    reloading.current = pending;
+    return pending;
   }, [setCompany, setPrinting]);
+
+  useEffect(() => {
+    if (typeof Image !== "undefined" && company?.logo) { const image = new Image(); image.src = company.logo; void image.decode().catch(() => {}); }
+  }, [company?.logo]);
 
   // The settings also change without the user touching them: another
   // workstation edits the company sheet, or the owner pushes a new "À propos"
   // from his console. They are read again regularly and when the window is
   // brought back to the front.
   useEffect(() => {
+    if (!pollingAllowed || !user?.id) return;
     const refresh = () => {
       if (localStorage.getItem("ri_token")) reload();
     };
@@ -208,7 +215,7 @@ export function CompanyProvider({ children }: { children: ReactNode }) {
       window.clearInterval(timer);
       window.removeEventListener("focus", refresh);
     };
-  }, [reload]);
+  }, [reload, pollingAllowed, user?.id]);
 
   // Repaired from the on-disk backup when the browser storage was wiped:
   // the assignments below already read localStorage, so a restore fills it

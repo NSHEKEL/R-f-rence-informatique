@@ -1,5 +1,6 @@
 import { CloudOff, RefreshCw, Wifi, X } from "lucide-react";
 import { useNetwork } from "../context/NetworkContext";
+import { desktopOffline } from "../lib/desktopOffline";
 
 /** Connection state shown on every screen, with the offline ticket count. */
 export default function NetworkBanner() {
@@ -11,14 +12,27 @@ export default function NetworkBanner() {
     justReconnected,
     syncErrors,
     rejected,
+    journal,
     dismissRejectedSale,
   } = useNetwork();
 
+  if (desktopOffline.writesEnabled === false) {
+    return journal?.network_outage ? <p role="status" className="no-print px-5 py-1 text-xs text-slate-500">Connexion au serveur…</p> : null;
+  }
+
   return (
     <div className="no-print space-y-2 px-5 pt-4 lg:px-7">
+      {journal?.issue && <div role="status" data-code={journal.issue.code} className="rounded-xl bg-amber-100 px-4 py-3 text-sm text-amber-900">
+        <p className="font-semibold">{journal.issue.message}</p>
+        <p>{journal.issue.reason}</p>
+        {online && ["till_other_workstation", "till_workstation_unverified"].includes(journal.issue.code) && <p>Les ventes en ligne restent possibles ; ne vendez pas hors ligne sur ce poste avec cette caisse.</p>}
+        <small>Code : {journal.issue.code}</small>
+      </div>}
       <div className={`flex items-center gap-2 text-xs font-medium ${online ? "text-emerald-700" : "text-amber-800"}`}>
         {online ? <Wifi size={13} /> : <CloudOff size={13} />}
-        {online ? "Serveur connecté" : serverReachable ? "Serveur joignable — poste non autorisé" : "Serveur déconnecté"}
+        {online ? "Connecté" : serverReachable ? "Serveur joignable — poste non autorisé" : "Hors ligne"}
+        {journal?.last_synced && pendingCount === 0 && <span>— Synchronisation terminée à {new Date(journal.last_synced).toLocaleTimeString("fr-FR")}</span>}
+        {syncErrors.length > 0 && <span className="text-red-700">— Erreur de synchronisation</span>}
         {online && !justReconnected && pendingCount > 0 && <span>— {pendingCount} élément(s) en attente de synchronisation</span>}
       </div>
       {serverReachable && workstationStatus && workstationStatus !== "approved" && <div className="rounded-xl bg-amber-100 px-4 py-3 text-sm text-amber-900">
@@ -28,8 +42,7 @@ export default function NetworkBanner() {
         <div className="flex items-center gap-3 rounded-xl bg-amber-100 px-4 py-3 text-sm font-semibold text-amber-900">
           <CloudOff size={18} />
           <span>
-            Pas de réseau, l'application fonctionne et se mettra à jour quand le
-            réseau sera rétabli.
+            Hors ligne — stock possiblement non actualisé. Les opérations validées sont conservées sur ce poste jusqu'à leur confirmation par le serveur.
           </span>
           {pendingCount > 0 && (
             <span className="ml-auto flex items-center gap-1.5 rounded-lg bg-amber-200 px-2.5 py-1 text-xs">
@@ -52,7 +65,7 @@ export default function NetworkBanner() {
       {(rejected.length > 0 || syncErrors.length > 0) && (
         <div className="rounded-xl bg-red-50 px-4 py-3 text-sm text-red-700">
           <p className="font-semibold">
-            Synchronisations refusées par le serveur :
+            Opérations à vérifier — originaux conservés :
           </p>
           <ul className="mt-1 space-y-1">
             {rejected.map((entry) => (
@@ -80,6 +93,16 @@ export default function NetworkBanner() {
           </ul>
         </div>
       )}
+      {journal && journal.pending.length > 0 && <details className="rounded-xl border border-amber-200 px-4 py-2 text-xs">
+        <summary className="cursor-pointer">{journal.pending.filter((row) => row.kind === "sale").length} vente(s) en attente · {journal.pending.length} opération(s) conservée(s)</summary>
+        <ul className="mt-2 max-h-40 space-y-1 overflow-auto">{journal.pending.map((row) => <li key={row.id} data-code={row.code}>{row.reference} — {row.state === "conflict" ? row.message || "Une opération nécessite un rapprochement ; l'original reste conservé." : "En attente"}{row.reason && <details><summary>Détail du rapprochement{row.code ? ` (${row.code})` : ""}</summary>{row.reason}</details>}</li>)}</ul>
+        <p className="mt-2 text-slate-500">Ne ressaisissez pas un ticket en attente : son identifiant empêche les doublons.</p>
+      </details>}
+      {Boolean(journal?.to_review?.length) && <details className="rounded-xl border border-amber-200 px-4 py-2 text-xs">
+        <summary className="cursor-pointer">{journal!.to_review!.length} ancien(s) ticket(s) à vérifier — hors file de synchronisation</summary>
+        <p>Ces rejets restent conservés. Vérifiez les pièces et une éventuelle ressaisie avant toute nouvelle vente ; ils ne bloquent pas la consolidation.</p>
+        <ul className="mt-2 max-h-40 space-y-1 overflow-auto">{journal!.to_review!.map((row) => <li key={row.id}>{row.reference} — {row.reason}</li>)}</ul>
+      </details>}
     </div>
   );
 }

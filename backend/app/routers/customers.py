@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session
 from ..auth import get_current_user
 from ..database import get_db
 from ..models import Customer, User
-from ..permissions import require_permission
+from ..permissions import has_permission, require_any_permission, require_permission
 from ..schemas import CustomerCreate, CustomerOut
 
 router = APIRouter(prefix="/api/customers", tags=["customers"])
@@ -49,6 +49,20 @@ def create_customer(
     db.commit()
     db.refresh(customer)
     return customer
+
+
+@router.get("/{customer_id}", response_model=CustomerOut)
+def get_customer(
+    customer_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_any_permission("clients", "vente_nouvelle")),
+):
+    customer = db.query(Customer).get(customer_id)
+    if not customer:
+        raise HTTPException(status_code=404, detail="Client introuvable")
+    if has_permission(db, current_user, "clients"):
+        return customer
+    return {"id": customer.id, "name": customer.name}
 
 
 @router.put("/{customer_id}", response_model=CustomerOut)
