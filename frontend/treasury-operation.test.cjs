@@ -65,16 +65,17 @@ test('mobile forms render required treasury fields, permission gates, period tot
     compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
   }).outputText;
   const permissions = ['caisse_operations', 'recette_enregistrer', 'versements_gerer', 'tresorerie_consulter', 'depenses_gerer', 'paie_payer', 'soldes_consulter', 'rapports_exporter'];
-  function render(actions, rights = permissions) {
+  function render(actions, rights = permissions, formAction = actions?.[0], override, failure = '') {
     let slot = 0;
-    const data = { permissions: rights, banks: [], sessions: [], employees: [], movements: [], deposits: [], withdrawals: [], advances: [{ id: 1, date: '2026-02-01', amount: 10, reason: 'Test', employee: 'Worker' }], available: true,
-      totals: { sales: 270, expenses: 15, receipts: 10 }, stores: [{ uid: 'one', label: 'Magasin A' }, { uid: 'two', label: 'Magasin B' }] };
+    const data = override === null ? null : { permissions: rights, banks: [], sessions: [], employees: [], movements: [], deposits: [], withdrawals: [], advances: [{ id: 1, date: '2026-02-01', amount: 10, reason: 'Test', employee: 'Worker' }], available: true,
+      totals: { sales: 270, expenses: 15, receipts: 10 }, stores: [{ uid: 'one', label: 'Magasin A' }, { uid: 'two', label: 'Magasin B' }], ...override };
     const exports = {};
     const hooks = { ...React, useEffect() {}, useCallback: callback => callback, useRef: value => ({ current: value }),
       useState(value) {
         const current = slot++;
         if (current === 0) return [data, () => {}];
         if (current === 1) return [['pending', 'applied', 'rejected'].map((status, id) => ({ id, kind: 'expense_create', status, detail: status === 'rejected' ? 'Droit insuffisant' : '', created_at: '2026-02-01T12:00:00Z' })), () => {}];
+        if (current === 7) return [failure, () => {}];
         return [typeof value === 'function' ? value() : value, () => {}];
       } };
     function dependency(name) {
@@ -83,10 +84,11 @@ test('mobile forms render required treasury fields, permission gates, period tot
       if (name === '../lib/treasuryOperation') return { treasuryOperation, treasuryId };
       if (name === '../lib/apiErrors') return { apiErrorMessage: String };
       if (name === '../lib/exportCsv') return { exportCsv() {} };
+      if (name === '../lib/mobileTreasury') return load('mobileTreasury');
       return require(name);
     }
     vm.runInNewContext(source, { exports, require: dependency, Date });
-    return renderToStaticMarkup(exports.default({ mobile: true, actions, period: { date_from: '2026-02-01', date_to: '2026-02-28' }, sort: 'asc' }));
+    return renderToStaticMarkup(exports.default({ mobile: true, actions, formAction, onFormActionChange() {}, period: { date_from: '2026-02-01', date_to: '2026-02-28' }, sort: 'asc' }));
   }
   const transfer = render(['transfer_create']);
   for (const label of ['Magasin A', 'Caisse destinataire', 'Montant', 'Date et heure', 'Motif obligatoire', '270 FCFA', '15 FCFA', 'Droit insuffisant', 'PDF', 'Excel']) assert.ok(transfer.includes(label), label);
@@ -96,4 +98,29 @@ test('mobile forms render required treasury fields, permission gates, period tot
   assert.ok(!transfer.includes('expense_create'));
   assert.ok(render(['withdrawal_create']).includes('Compte bancaire'));
   assert.ok(!render(['transfer_create'], []).includes('<form'));
+  const closed = render();
+  assert.ok(!closed.includes('<form'));
+  for (const label of ['Versement', 'Retrait banque', 'Entrée', 'Sortie', 'Transfert', 'Dépense', 'Avance', 'Correction', 'Suivi des opérations']) assert.ok(closed.includes(label), label);
+  assert.equal((closed.match(/aspect-square/g) || []).length, 8);
+  assert.equal((render(undefined, ['recette_enregistrer']).match(/aspect-square/g) || []).length, 1);
+  assert.ok(transfer.includes('Fermer'));
+  const failed = render(undefined, [], undefined, null, 'Connexion indisponible');
+  assert.ok(failed.includes('role="alert"'));
+  assert.ok(failed.includes('Connexion indisponible'));
+  assert.ok(!failed.includes('Synthèse de trésorerie'));
+  assert.ok(!failed.includes('<form'));
+});
+
+test('treasury summary uses existing values only, preserves zero and hides unavailable balances', () => {
+  const { treasurySummary } = load('mobileTreasury');
+  const cards = treasurySummary({ expected_cash_sessions: 0, cash_in: 50, cash_out: null, deposits: 20, withdrawals: 5, expenses: 10, advances: 2 }, [
+    { id: 1, label: 'Banque A', balance: 100 }, { id: 2, label: 'Banque B', balance: null },
+  ]);
+  assert.deepEqual(JSON.parse(JSON.stringify(cards.map(card => [card.label, card.value]))), [
+    ['Solde caisse', 0], ['Solde banque', 100], ['Entrées', 50], ['Versements', 20], ['Retraits', 5], ['Dépenses', 10], ['Avances', 2],
+  ]);
+  assert.equal(treasurySummary({}, []).length, 0);
+  assert.equal(treasurySummary({ cash_in: NaN, cash_out: Infinity }, []).length, 0);
+  assert.match(cards[0].detail, /sessions de la période/);
+  assert.equal(cards[1].detail, 'Banque A');
 });

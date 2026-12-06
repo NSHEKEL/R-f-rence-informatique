@@ -48,6 +48,26 @@ test('reload restores the current mobile history entry without extra history', (
   createMobileHistory({ get state() { return state; }, replaceState(value) { state = value; }, pushState() { assert.fail(); }, go() { assert.fail(); } }, value => { current = value; });
   assert.equal(current.opened, 'V-2');
 });
+test('treasury form Back closes the form before leaving treasury and switching action adds no depth', () => {
+  const entries = [{}];
+  let index = 0, current;
+  const history = {
+    get state() { return entries[index]; },
+    replaceState(state) { entries[index] = state; },
+    pushState(state) { entries.splice(++index, entries.length, state); },
+    go(delta) { index += delta; controller.pop(); },
+  };
+  const controller = createMobileHistory(history, value => { current = value; });
+  controller.navigate({ tab: 'tresorerie', opened: '' });
+  controller.navigate({ tab: 'tresorerie', opened: 'treasury:cash_in' });
+  controller.navigate({ tab: 'tresorerie', opened: 'treasury:transfer_create' });
+  assert.equal(index, 2);
+  controller.navigate(mobileBackTarget(current));
+  assert.equal(index, 1);
+  assert.deepEqual(plain(current), { tab: 'tresorerie', opened: '' });
+  history.go(-1);
+  assert.deepEqual(plain(current), { tab: 'accueil', opened: '' });
+});
 test('presets use store UTC inclusive dates across week, month, leap-year and year boundaries', () => {
   const range = (preset, year, month, day) => plain(mobilePeriod(preset, new Date(Date.UTC(year, month - 1, day, 23, 59))));
   assert.deepEqual(range('today', 2026, 1, 1), { date_from: '2026-01-01', date_to: '2026-01-01' });

@@ -19,6 +19,7 @@ import {
   Smartphone,
   Sun,
   Users,
+  Wallet,
 } from "lucide-react";
 import { useTheme } from "../context/ThemeContext";
 import { PUBLISHER } from "../lib/publisher";
@@ -28,6 +29,7 @@ import type { MobileLocation } from "../lib/mobileNavigation";
 import { mobilePeriod } from "../lib/mobilePeriod";
 import type { MobilePreset } from "../lib/mobilePeriod";
 import TreasuryOperations from "../components/TreasuryOperations";
+import type { TreasuryAction } from "../lib/treasuryOperation";
 
 /**
  * Consultation of the shop from a phone, wherever it is.
@@ -512,7 +514,9 @@ export default function Mobile() {
         </section>
       )}
 
-      {tab === "tresorerie" && validPeriod && <div className="m-4"><TreasuryOperations mobile token={session.token} period={period} sort={sort} /></div>}
+      {tab === "tresorerie" && validPeriod && <div className="m-4"><TreasuryOperations mobile token={session.token} period={period} sort={sort}
+        formAction={opened.startsWith("treasury:") ? opened.slice(9) as TreasuryAction : undefined}
+        onFormActionChange={(action) => setOpened(action ? `treasury:${action}` : "")} /></div>}
       {fresh && (
         <p className="bg-emerald-600 px-4 py-2 text-center text-sm font-medium text-white">
           {fresh}
@@ -656,6 +660,12 @@ export default function Mobile() {
                     cls: "bg-emerald-100 text-emerald-600 dark:bg-emerald-950",
                     action: () => setTab("comptabilite"),
                   },
+                  {
+                    label: "Trésorerie",
+                    Icon: Wallet,
+                    cls: "bg-amber-100 text-amber-600 dark:bg-amber-950",
+                    action: () => setTab("tresorerie"),
+                  },
                   ...(session.full_view
                     ? [
                         {
@@ -714,6 +724,7 @@ export default function Mobile() {
                     </span>
                   </button>
                 ))}
+                {session.full_view && <><div aria-hidden="true" className="bg-white dark:bg-slate-900" /><div aria-hidden="true" className="bg-white dark:bg-slate-900" /></>}
               </div>
             </div>
 
