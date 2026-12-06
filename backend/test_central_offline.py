@@ -22,8 +22,7 @@ from app.central.models import Client, Installation, MirrorExclusion, MirrorOper
 from app.central import offline_sales, operation_locks
 from app.central.routers import console, mobile, provisioning
 from app.central.schemas import MirrorRequest
-from app.offline_auth import AUDIENCE
-from app.offline_crypto import digest, fingerprint, private_key, public_key, sign
+from app.offline_crypto import AUDIENCE, digest, fingerprint, private_key, public_key, sign
 from types import SimpleNamespace
 
 
