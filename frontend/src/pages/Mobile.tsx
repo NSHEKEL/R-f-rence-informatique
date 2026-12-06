@@ -23,6 +23,11 @@ import {
 import { useTheme } from "../context/ThemeContext";
 import { PUBLISHER } from "../lib/publisher";
 import { mobileNotifications } from "../lib/mobileNotifications";
+import { createMobileHistory, mobileBackTarget, mobileHome } from "../lib/mobileNavigation";
+import type { MobileLocation } from "../lib/mobileNavigation";
+import { mobilePeriod } from "../lib/mobilePeriod";
+import type { MobilePreset } from "../lib/mobilePeriod";
+import TreasuryOperations from "../components/TreasuryOperations";
 
 /**
  * Consultation of the shop from a phone, wherever it is.
@@ -108,6 +113,8 @@ interface Accounting {
 }
 
 interface Expenses {
+  count?: number;
+  has_more?: boolean;
   items: {
     date: string | null;
     label: string;
@@ -133,6 +140,7 @@ type Tab =
   | "accueil"
   | "ventes"
   | "comptabilite"
+  | "tresorerie"
   | "utilisateurs"
   | "parametres"
   | "apropos";
@@ -211,12 +219,31 @@ export default function Mobile() {
   const [team, setTeam] = useState<TeamMember[]>([]);
   const [accounting, setAccounting] = useState<Accounting | null>(null);
   const [expenses, setExpenses] = useState<Expenses | null>(null);
-  const [accDays, setAccDays] = useState(7);
+  const [preset, setPreset] = useState<MobilePreset>("month");
+  const [period, setPeriod] = useState(() => mobilePeriod("month"));
+  const [sort, setSort] = useState<"asc" | "desc">("desc");
+  const [expenseOffset, setExpenseOffset] = useState(0);
   const [about, setAbout] = useState<About | null>(null);
   const [update, setUpdate] = useState<MobileUpdate | null>(null);
   const [search, setSearch] = useState("");
-  const [opened, setOpened] = useState("");
-  const [tab, setTab] = useState<Tab>("accueil");
+  const [location, setLocation] = useState<MobileLocation>(mobileHome);
+  const { opened } = location;
+  const tab = location.tab as Tab;
+  const navigation = useRef<ReturnType<typeof createMobileHistory> | null>(null);
+  useEffect(() => {
+    navigation.current = createMobileHistory(window.history, setLocation);
+    const pop = () => navigation.current?.pop();
+    window.addEventListener("popstate", pop);
+    return () => { window.removeEventListener("popstate", pop); navigation.current = null; };
+  }, []);
+  useEffect(() => {
+    const target = window as Window & { __easygestMobileAtHome?: boolean };
+    target.__easygestMobileAtHome = tab === "accueil" && !opened;
+    return () => { delete target.__easygestMobileAtHome; };
+  }, [tab, opened]);
+  const setTab = (next: Tab) => navigation.current?.navigate({ tab: next, opened: "" });
+  const setOpened = (next: string) => navigation.current?.navigate({ tab, opened: next });
+  const validPeriod = Boolean(period.date_from && period.date_to && period.date_from <= period.date_to);
   const [auto, setAuto] = useState(
     () => localStorage.getItem(AUTO_KEY) !== "0",
   );
@@ -224,8 +251,11 @@ export default function Mobile() {
   const [showNotifs, setShowNotifs] = useState(false);
   const known = useRef<string>("");
   const knownReturn = useRef<string | null>(null);
+  const loadRequest = useRef(0);
 
   const signOut = useCallback(() => {
+    loadRequest.current++;
+    navigation.current?.navigate(mobileHome);
     localStorage.removeItem(SESSION_KEY);
     setPassword("");
     setSession(null);
@@ -241,15 +271,18 @@ export default function Mobile() {
 
   const load = useCallback(
     async (silent = false) => {
-      if (!session) return;
+      if (!session || !validPeriod) return;
+      const request = ++loadRequest.current;
       if (!silent) setBusy(true);
       try {
         const headers = { Authorization: `Bearer ${session.token}` };
-        const [list, totals, refunds] = await Promise.all([
-          api.get<MobileSale[]>("/sales", { headers, params: { search } }),
+        const [list, totals, refunds, stats] = await Promise.all([
+          api.get<MobileSale[]>("/sales", { headers, params: { search, ...period, sort } }),
           api.get<Summary>("/summary", { headers }),
-          api.get<MobileReturn[]>("/returns", { headers }),
+          api.get<MobileReturn[]>("/returns", { headers, params: { ...period, sort } }),
+          api.get<Accounting>("/accounting", { headers, params: { ...period, sort } }),
         ]);
+        if (request !== loadRequest.current) return;
         const latest = list.data[0]?.reference ?? "";
         if (known.current && latest && latest !== known.current) {
           setFresh(`Nouvelle vente : ${latest}`);
@@ -265,19 +298,22 @@ export default function Mobile() {
         setCredits(refunds.data);
         setSales(list.data);
         setSummary(totals.data);
+        setAccounting(stats.data);
         setError("");
       } catch (err) {
+        if (request !== loadRequest.current) return;
         if (axios.isAxiosError(err) && err.response?.status === 401) signOut();
         else if (!silent) setError("Consultation impossible pour le moment.");
       } finally {
-        if (!silent) setBusy(false);
+        if (!silent && request === loadRequest.current) setBusy(false);
       }
     },
-    [session, search, signOut],
+    [session, search, signOut, period, sort, validPeriod],
   );
 
   useEffect(() => {
     void load();
+    return () => { loadRequest.current++; };
   }, [load]);
 
   // Live view: the list refreshes on its own, and again as soon as the phone
@@ -298,7 +334,8 @@ export default function Mobile() {
   }, [session, auto, load]);
 
   useEffect(() => {
-    if (!session) return;
+    if (!session || !validPeriod) return;
+    const controller = new AbortController();
     const headers = { Authorization: `Bearer ${session.token}` };
     if (tab === "utilisateurs" && session.full_view) {
       api
@@ -308,19 +345,13 @@ export default function Mobile() {
     }
     if (tab === "comptabilite") {
       api
-        .get<Accounting>("/accounting", {
-          headers,
-          params: { days: accDays },
-        })
-        .then((res) => setAccounting(res.data))
-        .catch(() => setAccounting(null));
-      api
         .get<Expenses>("/expenses", {
           headers,
-          params: { days: accDays },
+          params: { ...period, sort, offset: expenseOffset },
+          signal: controller.signal,
         })
         .then((res) => setExpenses(res.data))
-        .catch(() => setExpenses(null));
+        .catch(() => { if (!controller.signal.aborted) setExpenses(null); });
     }
     if (tab === "apropos") {
       api
@@ -334,7 +365,8 @@ export default function Mobile() {
         .then((res) => setUpdate(res.data))
         .catch(() => setUpdate(null));
     }
-  }, [tab, session, sales.length, accDays]);
+    return () => controller.abort();
+  }, [tab, session, sales.length, period, sort, expenseOffset, validPeriod]);
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
@@ -425,8 +457,8 @@ export default function Mobile() {
         <div className="flex items-center gap-2">
           {tab !== "accueil" && (
             <button
-              onClick={() => setTab("accueil")}
-              title="Accueil"
+              onClick={() => { const next = mobileBackTarget(location); if (next) navigation.current?.navigate(next); }}
+              title="Retour"
               className="-ml-1 p-1"
             >
               <ChevronLeft size={22} />
@@ -451,6 +483,36 @@ export default function Mobile() {
         </div>
       </header>
 
+      <nav className="px-4 pt-3"><button className="btn-ghost" onClick={() => setTab("tresorerie")}>Trésorerie et rapports</button></nav>
+      {(tab === "ventes" || tab === "comptabilite" || tab === "tresorerie") && (
+        <section aria-label="Période et tri" className="m-4 space-y-2 rounded-xl bg-white p-3 shadow-sm dark:bg-slate-900">
+          <label className="block text-sm">Période
+            <select className="input mt-1" value={preset} onChange={(event) => {
+              const next = event.target.value as MobilePreset;
+              setPreset(next);
+              if (next !== "custom") setPeriod(mobilePeriod(next));
+              setExpenseOffset(0);
+            }}>
+              <option value="today">Aujourd'hui</option><option value="yesterday">Hier</option>
+              <option value="week">Cette semaine</option><option value="month">Ce mois</option>
+              <option value="year">Cette année</option><option value="custom">Période personnalisée</option>
+            </select>
+          </label>
+          {preset === "custom" && <div className="grid grid-cols-2 gap-2">
+            <label className="text-sm">Début<input className="input" type="date" value={period.date_from} max={period.date_to} onChange={(event) => { setPeriod({ ...period, date_from: event.target.value }); setExpenseOffset(0); }} /></label>
+            <label className="text-sm">Fin<input className="input" type="date" value={period.date_to} min={period.date_from} onChange={(event) => { setPeriod({ ...period, date_to: event.target.value }); setExpenseOffset(0); }} /></label>
+          </div>}
+          {!validPeriod && <p role="alert" className="text-sm text-red-600">Choisissez une période valide.</p>}
+          <label className="block text-sm">Ordre chronologique
+            <select className="input mt-1" value={sort} onChange={(event) => { setSort(event.target.value as "asc" | "desc"); setExpenseOffset(0); }}>
+              <option value="desc">Du plus récent au plus ancien</option><option value="asc">Du plus ancien au plus récent</option>
+            </select>
+          </label>
+          <p className="text-xs text-slate-500">Du {period.date_from} au {period.date_to} inclus</p>
+        </section>
+      )}
+
+      {tab === "tresorerie" && validPeriod && <div className="m-4"><TreasuryOperations mobile token={session.token} period={period} sort={sort} /></div>}
       {fresh && (
         <p className="bg-emerald-600 px-4 py-2 text-center text-sm font-medium text-white">
           {fresh}
@@ -690,6 +752,7 @@ export default function Mobile() {
 
         {tab === "ventes" && (
           <>
+            <p className="rounded-xl bg-white p-3 text-sm dark:bg-slate-900">Période : {accounting?.period_count ?? 0} ticket(s) · Ventes nettes après retours : {money(accounting?.period_total ?? 0)}</p>
             {summary && (
               <div className="grid grid-cols-2 gap-3">
                 <div className="rounded-xl bg-white p-3 shadow-sm dark:bg-slate-900">
@@ -857,21 +920,6 @@ export default function Mobile() {
 
         {tab === "comptabilite" && (
           <div className="space-y-3">
-            <div className="flex rounded-xl bg-white p-1 text-sm shadow-sm dark:bg-slate-900">
-              {[7, 30].map((span) => (
-                <button
-                  key={span}
-                  onClick={() => setAccDays(span)}
-                  className={`flex-1 rounded-lg py-2 ${
-                    accDays === span
-                      ? "bg-brand-600 font-medium text-white"
-                      : "text-slate-500 dark:text-slate-400"
-                  }`}
-                >
-                  {span === 7 ? "7 derniers jours" : "30 derniers jours"}
-                </button>
-              ))}
-            </div>
             <div className="grid grid-cols-2 gap-3">
               <div className="rounded-xl bg-white p-3 shadow-sm dark:bg-slate-900">
                 <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -912,7 +960,7 @@ export default function Mobile() {
             </section>
             <section className="rounded-xl bg-white p-3 shadow-sm dark:bg-slate-900">
               <h2 className="mb-2 text-sm font-semibold">
-                Par mode de paiement
+                Ventes brutes par mode de paiement
               </h2>
               {accounting?.payments.length ? (
                 accounting.payments.map((row) => (
@@ -980,6 +1028,11 @@ export default function Mobile() {
                   Aucune dépense sur la période.
                 </p>
               )}
+              {(expenseOffset > 0 || expenses?.has_more) && <div className="mt-3 flex items-center justify-between gap-2 text-sm">
+                <button className="btn-ghost" disabled={expenseOffset === 0} onClick={() => setExpenseOffset(Math.max(0, expenseOffset - 500))}>Précédentes</button>
+                <span>{expenseOffset + 1}–{expenseOffset + (expenses?.items.length ?? 0)} / {expenses?.count ?? 0}</span>
+                <button className="btn-ghost" disabled={!expenses?.has_more} onClick={() => setExpenseOffset(expenseOffset + 500)}>Suivantes</button>
+              </div>}
             </section>
           </div>
         )}

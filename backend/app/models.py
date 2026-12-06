@@ -1235,6 +1235,52 @@ class CashMovement(Base):
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
     created_at = Column(DateTime, default=utcnow)
     workstation = Column(String, default="")
+    kind = Column(String, nullable=False, default="movement")
+    payment_method = Column(String, nullable=False, default="Espèces")
+    transfer_id = Column(String(64), nullable=True, index=True)
+
+
+class BankWithdrawal(Base):
+    __tablename__ = "bank_withdrawals"
+    id = Column(Integer, primary_key=True)
+    client_id = Column(String(64), unique=True, nullable=False)
+    account_id = Column(Integer, ForeignKey("bank_accounts.id"), nullable=False)
+    cash_session_id = Column(Integer, ForeignKey("cash_sessions.id"), nullable=False)
+    amount = Column(Float, nullable=False)
+    date = Column(DateTime, default=utcnow, nullable=False)
+    reason = Column(Text, nullable=False)
+    payment_method = Column(String, default="Espèces", nullable=False)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    request_json = Column(Text, nullable=False)
+
+
+class CashTransfer(Base):
+    __tablename__ = "cash_transfers"
+    id = Column(Integer, primary_key=True)
+    client_id = Column(String(64), unique=True, nullable=False)
+    source_session_id = Column(Integer, ForeignKey("cash_sessions.id"), nullable=False)
+    target_session_id = Column(Integer, ForeignKey("cash_sessions.id"), nullable=False)
+    amount = Column(Float, nullable=False)
+    date = Column(DateTime, default=utcnow, nullable=False)
+    reason = Column(Text, nullable=False)
+    payment_method = Column(String, default="Espèces", nullable=False)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    request_json = Column(Text, nullable=False)
+
+
+class StaffAdvance(Base):
+    __tablename__ = "staff_advances"
+    id = Column(Integer, primary_key=True)
+    client_id = Column(String(64), unique=True, nullable=False)
+    employee_id = Column(Integer, ForeignKey("employees.id"), nullable=False)
+    bank_account_id = Column(Integer, ForeignKey("bank_accounts.id"), nullable=True)
+    cash_session_id = Column(Integer, ForeignKey("cash_sessions.id"), nullable=True)
+    amount = Column(Float, nullable=False)
+    date = Column(DateTime, default=utcnow, nullable=False)
+    reason = Column(Text, nullable=False)
+    payment_method = Column(String, default="Espèces", nullable=False)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    request_json = Column(Text, nullable=False)
 
 
 class DebtPayment(Base):

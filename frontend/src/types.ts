@@ -772,6 +772,9 @@ export interface CashSessionExpense {
 }
 
 export interface CashMovement {
+  kind?: string;
+  payment_method?: string;
+  transfer_id?: string | null;
   id: number;
   session_id: number;
   type: "in" | "out";

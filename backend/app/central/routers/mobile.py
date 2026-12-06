@@ -9,12 +9,14 @@ shop database.
 
 import json
 import secrets
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
+from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException
 from jose import JWTError, jwt
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
+from sqlalchemy import func
 
 from ... import updater
 from ...version import is_newer
@@ -153,12 +155,27 @@ def _visible_returns(db: Session, user: MirrorUser, client: Client):
     return query
 
 
+def _period_query(query, model, date_from=None, date_to=None, days=None):
+    if date_from and date_to and date_from > date_to:
+        raise HTTPException(422, "La date de début doit précéder la date de fin")
+    if date_from is None and date_to is None and days is not None:
+        date_from = (utcnow() - timedelta(days=days - 1)).date()
+    if date_from:
+        query = query.filter(model.date >= datetime.combine(date_from, time.min))
+    if date_to:
+        query = query.filter(model.date <= datetime.combine(date_to, time.max))
+    return query
+
+
 @router.get("/sales")
 def sales(
     search: str = "",
     limit: int = 100,
     session: tuple[MirrorUser, Client] = Depends(current_mobile),
     db: Session = Depends(get_db),
+    date_from: date | None = None,
+    date_to: date | None = None,
+    sort: Literal["asc", "desc"] = "desc",
 ):
     user, client = session
     query = _visible(db, user, client)
@@ -168,7 +185,8 @@ def sales(
         query = query.filter(
             MirrorSale.reference.ilike(like) | MirrorSale.customer.ilike(like)
         )
-    rows = query.order_by(MirrorSale.date.desc()).limit(max(1, min(limit, 500))).all()
+    query = _period_query(query, MirrorSale, date_from, date_to)
+    rows = query.order_by(MirrorSale.date.asc() if sort == "asc" else MirrorSale.date.desc(), MirrorSale.id).limit(max(1, min(limit, 500))).all()
     return [
         {
             "reference": row.reference,
@@ -224,11 +242,15 @@ def returns(
     limit: int = 100,
     session: tuple[MirrorUser, Client] = Depends(current_mobile),
     db: Session = Depends(get_db),
+    date_from: date | None = None,
+    date_to: date | None = None,
+    sort: Literal["asc", "desc"] = "desc",
 ):
     """Credit notes of the shop, with the same visibility rules as sales."""
     user, client = session
     query = _visible_returns(db, user, client)
-    rows = query.order_by(MirrorReturn.date.desc()).limit(max(1, min(limit, 500))).all()
+    query = _period_query(query, MirrorReturn, date_from, date_to)
+    rows = query.order_by(MirrorReturn.date.asc() if sort == "asc" else MirrorReturn.date.desc(), MirrorReturn.id).limit(max(1, min(limit, 500))).all()
     return [
         {
             "reference": row.reference,
@@ -280,18 +302,21 @@ def accounting(
     days: int = 7,
     session: tuple[MirrorUser, Client] = Depends(current_mobile),
     db: Session = Depends(get_db),
+    date_from: date | None = None,
+    date_to: date | None = None,
+    sort: Literal["asc", "desc"] = "asc",
 ):
     """Figures of the shop for the phone: days, payments, best sellers."""
     user, client = session
-    rows = _visible(db, user, client).all()
     span = max(1, min(days, 60))
-    start = (utcnow() - timedelta(days=span - 1)).date()
+    rows = _period_query(_visible(db, user, client), MirrorSale, date_from, date_to, span).all()
+    refunds = _period_query(_visible_returns(db, user, client), MirrorReturn, date_from, date_to, span).all()
 
     per_day: dict[str, dict[str, float]] = {}
     per_payment: dict[str, dict[str, float]] = {}
     per_product: dict[str, dict[str, float]] = {}
     for row in rows:
-        if not row.date or row.date.date() < start:
+        if not row.date:
             continue
         day = per_day.setdefault(
             row.date.date().isoformat(), {"total": 0.0, "count": 0.0}
@@ -310,11 +335,17 @@ def accounting(
             product["quantity"] += float(item.get("quantity") or 0)
             product["total"] += float(item.get("subtotal") or 0)
 
+    gross_total = sum(value["total"] for value in per_day.values())
+    for row in refunds:
+        if not row.date:
+            continue
+        day = per_day.setdefault(row.date.date().isoformat(), {"total": 0.0, "count": 0.0})
+        day["total"] -= row.total or 0
     best = sorted(per_product.items(), key=lambda pair: -pair[1]["total"])[:10]
     return {
         "days": [
             {"day": key, "total": value["total"], "count": int(value["count"])}
-            for key, value in sorted(per_day.items())
+            for key, value in sorted(per_day.items(), reverse=sort == "desc")
         ],
         "payments": [
             {"method": key, "total": value["total"], "count": int(value["count"])}
@@ -326,6 +357,8 @@ def accounting(
         ],
         "period_total": sum(value["total"] for value in per_day.values()),
         "period_count": int(sum(value["count"] for value in per_day.values())),
+        "gross_total": gross_total,
+        "returns_total": sum(row.total or 0 for row in refunds),
     }
 
 
@@ -334,15 +367,20 @@ def expenses(
     days: int = 30,
     session: tuple[MirrorUser, Client] = Depends(current_mobile),
     db: Session = Depends(get_db),
+    date_from: date | None = None,
+    date_to: date | None = None,
+    sort: Literal["asc", "desc"] = "desc",
+    limit: int = 500,
+    offset: int = 0,
 ):
     """Shop expenses readable from the phone."""
     user, client = session
     span = max(1, min(days, 120))
-    start = (utcnow() - timedelta(days=span - 1)).date()
+    query = _period_query(_visible_expenses(db, user, client), MirrorExpense, date_from, date_to, span)
+    count = query.count()
     rows = (
-        _visible_expenses(db, user, client)
-        .order_by(MirrorExpense.date.desc())
-        .limit(500)
+        query.order_by(MirrorExpense.date.asc() if sort == "asc" else MirrorExpense.date.desc(), MirrorExpense.id)
+        .offset(max(0, offset)).limit(max(1, min(limit, 500)))
         .all()
     )
     items = [
@@ -354,11 +392,14 @@ def expenses(
             "seller": row.seller,
         }
         for row in rows
-        if row.date and row.date.date() >= start
+        if row.date
     ]
     return {
         "items": items,
-        "total": sum(item["amount"] for item in items),
+        "total": (query.with_entities(func.coalesce(func.sum(MirrorExpense.amount), 0)).scalar()
+                  if date_from is not None or date_to is not None else sum(item["amount"] for item in items)),
+        "count": count,
+        "has_more": max(0, offset) + len(items) < count,
     }
 
 
@@ -520,6 +561,10 @@ OPERATION_KINDS = {
     "expense_delete",
     "deposit_create",
     "payslip_create",
+    "cash_movement_create",
+    "withdrawal_create",
+    "transfer_create",
+    "advance_create",
 }
 MANAGEMENT_ONLY = {"payslip_create", "expense_delete"}
 
@@ -528,6 +573,7 @@ class OperationIn(BaseModel):
     remote_id: str
     kind: str
     payload: dict = {}
+    installation_uid: str = ""
 
 
 @router.post("/operations", status_code=201)
@@ -556,11 +602,18 @@ def create_operation(
         .first()
     )
     if existing:
+        if existing.created_by_email != user.email:
+            raise HTTPException(403, "Opération d'un autre utilisateur")
+        if existing.kind != kind or json.loads(existing.payload or "{}") != payload.payload:
+            raise HTTPException(409, "Identifiant déjà utilisé pour une autre opération")
         return {"id": existing.id, "status": existing.status, "detail": existing.detail}
 
-    installation = (
-        db.query(Installation).filter(Installation.client_id == client.id).first()
-    )
+    installations = db.query(Installation).filter(Installation.client_id == client.id)
+    if payload.installation_uid:
+        installations = installations.filter(Installation.uid == payload.installation_uid)
+    installation = installations.first()
+    if payload.installation_uid and installation is None:
+        raise HTTPException(404, "Magasin introuvable")
     op = MobileOperation(
         client_id=client.id,
         installation_uid=installation.uid if installation else "",
@@ -582,9 +635,11 @@ def list_operations(
 ):
     """Statuses of the operations this user sent (pending/applied/rejected)."""
     user, client = session
+    query = db.query(MobileOperation).filter(MobileOperation.client_id == client.id)
+    if (user.role or "").lower() not in FULL_VIEW_ROLES:
+        query = query.filter(MobileOperation.created_by_email == user.email)
     rows = (
-        db.query(MobileOperation)
-        .filter(MobileOperation.client_id == client.id)
+        query
         .order_by(MobileOperation.created_at.desc())
         .limit(50)
         .all()
@@ -600,3 +655,33 @@ def list_operations(
         }
         for row in rows
     ]
+
+
+@router.get("/treasury")
+def treasury(date_from: date | None = None, date_to: date | None = None,
+             sort: Literal["asc", "desc"] = "desc", installation_uid: str = "",
+             session: tuple[MirrorUser, Client] = Depends(current_mobile), db: Session = Depends(get_db)):
+    from ...treasury_report import report
+    user, client = session
+    installations = db.query(Installation).filter(Installation.client_id == client.id).order_by(Installation.last_seen.desc())
+    stores = installations.all()
+    installation = next((row for row in stores if row.uid == installation_uid), None) if installation_uid else next(iter(stores), None)
+    if installation_uid and installation is None:
+        raise HTTPException(404, "Magasin introuvable")
+    try:
+        permissions = set(json.loads(user.cash_permissions or "[]"))
+        snapshot = json.loads(installation.cash_balances or "{}") if installation else {}
+        result = report(snapshot.get("treasury", {}), permissions, user.email,
+                        (user.role or "").lower() in FULL_VIEW_ROLES, date_from, date_to, sort)
+        def total(query, model, column):
+            if installation is None:
+                return 0
+            scoped = query.filter(model.installation_uid == installation.uid)
+            return _period_query(scoped, model, date_from, date_to).with_entities(func.coalesce(func.sum(column), 0)).scalar()
+        result["totals"]["sales"] = total(_visible(db, user, client), MirrorSale, MirrorSale.total) - total(_visible_returns(db, user, client), MirrorReturn, MirrorReturn.total)
+        result["totals"]["expenses"] = total(_visible_expenses(db, user, client), MirrorExpense, MirrorExpense.amount)
+    except (ValueError, TypeError) as error:
+        raise HTTPException(422, str(error)) from error
+    return {**result, "installation_uid": installation.uid if installation else "",
+            "stores": [{"uid": row.uid, "label": row.shop_name or row.hostname or row.uid} for row in stores],
+            "last_sync": snapshot.get("generated_at"), "available": "treasury" in snapshot}

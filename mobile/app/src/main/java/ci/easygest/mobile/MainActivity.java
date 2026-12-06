@@ -1,14 +1,18 @@
 package ci.easygest.mobile;
 
 import android.Manifest;
+import android.app.Activity;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.SystemClock;
+import android.util.Base64;
 import android.view.View;
 import android.webkit.ConsoleMessage;
+import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
@@ -16,15 +20,23 @@ import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.webkit.URLUtil;
 import android.widget.Button;
 import android.widget.ProgressBar;
 import android.widget.Toast;
 
 import androidx.activity.OnBackPressedCallback;
+import androidx.activity.result.ActivityResult;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
+import org.json.JSONObject;
+import java.io.OutputStream;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /** The EasyGest application itself, served by the shop computer. */
 public class MainActivity extends AppCompatActivity {
@@ -37,6 +49,12 @@ public class MainActivity extends AppCompatActivity {
     private WebView webView;
     private ProgressBar progress;
     private boolean pageFailed;
+    private long lastBack;
+    private byte[] pendingFile;
+    private String pendingFileId;
+    private final ExecutorService fileWorker = Executors.newSingleThreadExecutor();
+    private final ActivityResultLauncher<Intent> saveDocument = registerForActivityResult(
+            new ActivityResultContracts.StartActivityForResult(), this::documentSelected);
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -67,6 +85,19 @@ public class MainActivity extends AppCompatActivity {
 
         // window.EasyGestAndroid.notify(title, body) -> real Android notification.
         webView.addJavascriptInterface(new PushBridge(this), "EasyGestAndroid");
+        webView.addJavascriptInterface(new FileBridge(), "EasyGestFiles");
+        webView.setDownloadListener((url, userAgent, disposition, mime, length) -> {
+            if (url.startsWith("blob:") || url.startsWith("data:")) {
+                String name = URLUtil.guessFileName(url, disposition, mime);
+                webView.evaluateJavascript("fetch(" + JSONObject.quote(url) + ").then(r=>r.blob()).then(b=>{"
+                        + "const r=new FileReader();r.onload=()=>EasyGestFiles.save('download',"
+                        + JSONObject.quote(name) + "," + JSONObject.quote(mime == null ? "application/octet-stream" : mime)
+                        + ",r.result.split(',')[1]);r.readAsDataURL(b);})"
+                        + ".catch(()=>console.error('Téléchargement impossible'));", null);
+            } else if (url.startsWith("https://") || url.startsWith("http://")) {
+                startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)));
+            }
+        });
 
         webView.setWebViewClient(new WebViewClient() {
             @Override
@@ -106,11 +137,19 @@ public class MainActivity extends AppCompatActivity {
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override
             public void handleOnBackPressed() {
-                if (webView.canGoBack()) {
-                    webView.goBack();
-                } else {
-                    finish();
-                }
+                webView.evaluateJavascript("window.__easygestMobileAtHome === true", (String atHome) -> {
+                    if (!"true".equals(atHome) && webView.canGoBack()) {
+                        lastBack = 0;
+                        webView.goBack();
+                        return;
+                    }
+                    long now = SystemClock.elapsedRealtime();
+                    if (lastBack != 0 && now - lastBack < 2000) finish();
+                    else {
+                        lastBack = now;
+                        Toast.makeText(MainActivity.this, "Appuyez encore pour quitter", Toast.LENGTH_SHORT).show();
+                    }
+                });
             }
         });
 
@@ -222,6 +261,67 @@ public class MainActivity extends AppCompatActivity {
     }
 
     /** Reload / change server, reachable without an action bar. */
+    public final class FileBridge {
+        @JavascriptInterface
+        public void save(String id, String name, String mime, String base64) {
+            if (base64 == null || base64.length() > 28 * 1024 * 1024) {
+                fileResult(id, "", "Fichier trop volumineux", false);
+                return;
+            }
+            final byte[] bytes;
+            try { bytes = Base64.decode(base64, Base64.DEFAULT); }
+            catch (IllegalArgumentException error) { fileResult(id, "", "Fichier invalide", false); return; }
+            runOnUiThread(() -> {
+                if (pendingFile != null) { fileResult(id, "", "Un enregistrement est déjà en cours", false); return; }
+                pendingFile = bytes;
+                pendingFileId = id;
+                Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                intent.setType(mime == null || mime.isEmpty() ? "application/octet-stream" : mime);
+                intent.putExtra(Intent.EXTRA_TITLE, name == null ? "rapport" : name.replace('/', '_').replace('\\', '_'));
+                try { saveDocument.launch(intent); }
+                catch (Exception error) {
+                    pendingFile = null; pendingFileId = null;
+                    fileResult(id, "", "Impossible d'ouvrir le sélecteur de fichier", false);
+                }
+            });
+        }
+    }
+
+    private void documentSelected(ActivityResult result) {
+        byte[] bytes = pendingFile;
+        String id = pendingFileId;
+        pendingFile = null;
+        pendingFileId = null;
+        if (id == null) return;
+        if (result.getResultCode() != Activity.RESULT_OK || result.getData() == null || result.getData().getData() == null) {
+            fileResult(id, "", "", true);
+            return;
+        }
+        android.net.Uri uri = result.getData().getData();
+        fileWorker.execute(() -> {
+            try (OutputStream output = getContentResolver().openOutputStream(uri)) {
+                if (output == null || bytes == null) throw new java.io.IOException();
+                output.write(bytes);
+                fileResult(id, uri.toString(), "", false);
+            } catch (Exception error) { fileResult(id, "", "Enregistrement du fichier impossible", false); }
+        });
+    }
+
+    private void fileResult(String id, String path, String error, boolean cancelled) {
+        runOnUiThread(() -> {
+            if (!isDestroyed()) webView.evaluateJavascript("window.dispatchEvent(new CustomEvent('easygest-file-saved',{detail:{id:"
+                    + JSONObject.quote(id) + ",path:" + JSONObject.quote(path) + ",error:" + JSONObject.quote(error)
+                    + ",cancelled:" + cancelled + "}}));", null);
+        });
+    }
+
+    @Override
+    protected void onDestroy() {
+        fileWorker.shutdown();
+        super.onDestroy();
+    }
+
     private void showOptions() {
         new AlertDialog.Builder(this)
                 .setTitle(R.string.app_name)

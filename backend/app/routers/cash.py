@@ -411,6 +411,17 @@ def product_movements(
 @router.post("/movements", response_model=CashMovementOut)
 def create_movement(payload: CashMovementCreate, request: Request,
                     db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    row = new_movement(db, payload, user, request.client.host if request and request.client else "")
+    db.commit()
+    db.refresh(row)
+    remote_sales.schedule()
+    out = CashMovementOut.model_validate(row)
+    if not has_permission(db, user, "soldes_consulter"):
+        out.amount = None
+    return out
+
+
+def new_movement(db, payload, user, workstation=""):
     allowed = has_permission(db, user, "caisse_operations") or (
         payload.type == "in" and has_permission(db, user, "recette_enregistrer")
     )
@@ -418,6 +429,13 @@ def create_movement(payload: CashMovementCreate, request: Request,
         raise HTTPException(status_code=403, detail="Accès refusé : opérations de caisse")
     if not payload.reason.strip():
         raise HTTPException(status_code=400, detail="Le motif est obligatoire")
+    if payload.client_id:
+        previous = db.query(CashMovement).filter_by(client_id=payload.client_id).first()
+        if previous:
+            if (previous.user_id != user.id or previous.type != payload.type or previous.amount != payload.amount
+                    or previous.reason != payload.reason.strip() or previous.kind != payload.kind):
+                raise HTTPException(409, "Identifiant déjà utilisé pour une autre opération")
+            return previous
     session = lock_current_session(db, user)
     if session is None:
         raise HTTPException(status_code=400, detail="Ouvrez votre caisse avant une opération")
@@ -429,17 +447,14 @@ def create_movement(payload: CashMovementCreate, request: Request,
         if db.query(CashMovement.id).filter_by(return_id=refund.id).first():
             raise HTTPException(409, "Ce remboursement possède déjà son mouvement de caisse")
     row = CashMovement(session_id=session.id, type=payload.type, amount=payload.amount,
+                       client_id=payload.client_id, kind=payload.kind, payment_method=payload.payment_method,
+                       created_at=payload.date or datetime.now(timezone.utc),
                        return_id=payload.return_id,
                        reason=payload.reason.strip(), user_id=user.id,
-                       workstation=request.client.host if request.client else "")
+                       workstation=workstation)
     db.add(row)
-    db.commit()
-    db.refresh(row)
-    remote_sales.schedule()
-    out = CashMovementOut.model_validate(row)
-    if not has_permission(db, user, "soldes_consulter"):
-        out.amount = None
-    return out
+    db.flush()
+    return row
 
 
 @router.post("/open", response_model=CashSessionDetail, status_code=201)

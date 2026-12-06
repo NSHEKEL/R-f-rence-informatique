@@ -59,6 +59,7 @@ from .routers import (
     support,
     sync,
     transfers,
+    treasury,
     updates,
     users,
 )
@@ -112,6 +113,7 @@ app.include_router(permissions.router)
 app.include_router(security.router)
 app.include_router(cash.router, dependencies=feature("versements"))
 app.include_router(bank.router, dependencies=feature("versements"))
+app.include_router(treasury.router)
 app.include_router(inventory.router, dependencies=feature("inventaire"))
 app.include_router(transfers.router, dependencies=feature("inventaire"))
 app.include_router(accounting.router, dependencies=feature("comptabilite"))

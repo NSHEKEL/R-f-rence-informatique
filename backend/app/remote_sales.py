@@ -143,7 +143,7 @@ def _users(db: Session) -> list[dict]:
             "role": user.role or "",
             "hashed_password": user.hashed_password,
             "is_active": bool(user.is_active),
-            "cash_permissions": [key for key in ("soldes_consulter", "clotures_consulter", "caisse_z")
+            "cash_permissions": [key for key in ("soldes_consulter", "clotures_consulter", "caisse_z", "tresorerie_consulter", "versements_gerer", "versements_valider", "depenses_gerer", "caisse_operations", "recette_enregistrer", "paie_payer", "rapports_financiers", "rapports_exporter")
                                  if has_permission(db, user, key)],
         }
         for user in db.query(User).all()
@@ -152,6 +152,7 @@ def _users(db: Session) -> list[dict]:
 
 def _cash_balances(db: Session) -> dict:
     from .routers import cash
+    from .treasury_snapshot import snapshot
 
     now = datetime.now(timezone.utc)
     sessions = []
@@ -166,6 +167,7 @@ def _cash_balances(db: Session) -> dict:
             expected = None
             report = None
         sessions.append({
+            "id": session.id,
             "key": f"{user.email.lower()}:{session.id}:{session.opened_at.isoformat()}",
             "seller_email": user.email.lower(), "closed": session.closed_at is not None,
             "expected_cash": expected,
@@ -176,7 +178,7 @@ def _cash_balances(db: Session) -> dict:
                 "cash_sales", "mobile_money_sales", "expenses_total", "refunds_total", "entries_total", "exits_total")},
             "other_sales": report.other_sales - report.mobile_money_sales if report else None,
         })
-    return {"day": now.date().isoformat(), "generated_at": now.isoformat(), "sessions": sessions}
+    return {"day": now.date().isoformat(), "generated_at": now.isoformat(), "sessions": sessions, "treasury": snapshot(db, sessions)}
 
 
 def _support_requests(db: Session) -> list[dict]:

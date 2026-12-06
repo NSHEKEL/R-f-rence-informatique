@@ -994,6 +994,10 @@ class CashSessionDetail(CashSessionOut):
 
 
 class CashMovementCreate(BaseModel):
+    client_id: Optional[str] = Field(default=None, min_length=1, max_length=64)
+    kind: Literal["movement", "correction"] = "movement"
+    date: Optional[datetime] = None
+    payment_method: Literal["Espèces"] = "Espèces"
     return_id: Optional[int] = None
     type: Literal["in", "out"]
     amount: float = Field(gt=0, allow_inf_nan=False)
@@ -1001,6 +1005,9 @@ class CashMovementCreate(BaseModel):
 
 
 class CashMovementOut(BaseModel):
+    kind: str = "movement"
+    payment_method: str = "Espèces"
+    transfer_id: Optional[str] = None
     return_id: Optional[int] = None
     model_config = ConfigDict(from_attributes=True)
     id: int

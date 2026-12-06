@@ -28,7 +28,8 @@ COLUMNS: dict[str, dict[str, str]] = {
     "offline_devices": {"workstation_ip": "VARCHAR NOT NULL DEFAULT ''", "last_seen": "TIMESTAMP"},
     "offline_events": {"resolution": "TEXT NOT NULL DEFAULT ''"},
     "change_log": {"product_ids": "TEXT"},
-    "cash_movements": {"return_id": "INTEGER", "client_id": "VARCHAR(64)"},
+    "cash_movements": {"return_id": "INTEGER", "client_id": "VARCHAR(64)",
+                       "kind": "VARCHAR NOT NULL DEFAULT 'movement'", "payment_method": "VARCHAR NOT NULL DEFAULT 'Espèces'", "transfer_id": "VARCHAR(64)"},
     "inventory_counts": {"counts_json": "TEXT NOT NULL DEFAULT '{}'", "client_updated_at": "TIMESTAMP", "client_id": "VARCHAR NOT NULL DEFAULT ''"},
     "stock_lots": {"depot_id": "INTEGER", "unit_cost": "FLOAT DEFAULT NULL"},
     "stock_movements": {"depot_id": "INTEGER"},
@@ -422,6 +423,7 @@ def migrate() -> None:
     for name, step in (
         ("delivery order", lambda conn: _relax_delivery_order(conn, inspect(conn), columns.get("deliveries", {}))),
         ("treasury permissions", _treasury_permissions),
+        ("treasury mobile schema", _treasury_mobile_schema),
         ("inventory permissions", _inventory_permissions),
         ("company name", lambda conn: conn.execute(text("UPDATE company_settings SET name=:new WHERE name=:old"), {"new": NEW_COMPANY_NAME, "old": OLD_COMPANY_NAME})),
         ("accounting accounts", seed_accounts),
@@ -512,6 +514,12 @@ def _create_index(conn, statement):
                 ids = list(conn.execute(text(f"SELECT id FROM {table} WHERE {where} ORDER BY id"), params).scalars())
                 logging.getLogger(__name__).error("Unique index %s conflicts: %s row ids=%s; rows retained", name, table, ids)
     conn.execute(text(statement))
+
+
+def _treasury_mobile_schema(conn):
+    marker = "treasury_mobile_operations_v1"
+    if not conn.execute(select(AppMigration.name).where(AppMigration.name == marker)).first():
+        conn.execute(AppMigration.__table__.insert().values(name=marker))
 
 
 def _lot_costs(conn):
