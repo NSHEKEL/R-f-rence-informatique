@@ -10,8 +10,7 @@ from jose import JWTError, jwt
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 
-from ..offline_auth import AUDIENCE
-from ..offline_crypto import canonical, digest, fingerprint, verify
+from ..offline_crypto import AUDIENCE, canonical, digest, fingerprint, verify
 from .models import Installation, MirrorExclusion, MirrorSale, OfflineDelegation
 from .operation_locks import lock_operations
 from .security import license_private_key, license_public_key

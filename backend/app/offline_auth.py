@@ -10,14 +10,13 @@ from jose import JWTError, jwt
 from .auth import create_access_token
 from .licensing import has_feature, installation_uid
 from .models import CompanySettings, OfflineDevice, OfflineGrant, User, Workstation
-from .offline_crypto import fingerprint, persistent_secret, private_key, public_key
+from .offline_crypto import AUDIENCE, fingerprint, persistent_secret, private_key, public_key
 from .paths import data_dir
 from .permissions import allowed_keys
 from .schemas import UserOut
 from . import licensing
 from .offline_refusals import OfflineRefusal
 
-AUDIENCE = "easygest-offline-poste"
 TOKEN_TYPE = "easygest-offline-grant+jwt"
 
 
