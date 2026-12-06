@@ -67,7 +67,7 @@ test('mobile forms render required treasury fields, permission gates, period tot
   const permissions = ['caisse_operations', 'recette_enregistrer', 'versements_gerer', 'tresorerie_consulter', 'depenses_gerer', 'paie_payer', 'soldes_consulter', 'rapports_exporter'];
   function render(actions, rights = permissions) {
     let slot = 0;
-    const data = { permissions: rights, banks: [], sessions: [], employees: [], movements: [], deposits: [], withdrawals: [], advances: [], available: true,
+    const data = { permissions: rights, banks: [], sessions: [], employees: [], movements: [], deposits: [], withdrawals: [], advances: [{ id: 1, date: '2026-02-01', amount: 10, reason: 'Test', employee: 'Worker' }], available: true,
       totals: { sales: 270, expenses: 15, receipts: 10 }, stores: [{ uid: 'one', label: 'Magasin A' }, { uid: 'two', label: 'Magasin B' }] };
     const exports = {};
     const hooks = { ...React, useEffect() {}, useCallback: callback => callback, useRef: value => ({ current: value }),
@@ -92,6 +92,8 @@ test('mobile forms render required treasury fields, permission gates, period tot
   for (const label of ['Magasin A', 'Caisse destinataire', 'Montant', 'Date et heure', 'Motif obligatoire', '270 FCFA', '15 FCFA', 'Droit insuffisant', 'PDF', 'Excel']) assert.ok(transfer.includes(label), label);
   assert.match(transfer, /type="datetime-local"/);
   assert.ok(render(['advance_create']).includes('Travailleur'));
+  assert.ok(render(['advance_create']).includes('Worker'));
+  assert.ok(!transfer.includes('expense_create'));
   assert.ok(render(['withdrawal_create']).includes('Compte bancaire'));
   assert.ok(!render(['transfer_create'], []).includes('<form'));
 });

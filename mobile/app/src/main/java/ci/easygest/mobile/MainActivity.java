@@ -300,9 +300,11 @@ public class MainActivity extends AppCompatActivity {
         }
         android.net.Uri uri = result.getData().getData();
         fileWorker.execute(() -> {
-            try (OutputStream output = getContentResolver().openOutputStream(uri)) {
-                if (output == null || bytes == null) throw new java.io.IOException();
-                output.write(bytes);
+            try {
+                try (OutputStream output = getContentResolver().openOutputStream(uri)) {
+                    if (output == null || bytes == null) throw new java.io.IOException();
+                    output.write(bytes);
+                }
                 fileResult(id, uri.toString(), "", false);
             } catch (Exception error) { fileResult(id, "", "Enregistrement du fichier impossible", false); }
         });

@@ -6,7 +6,7 @@ import { treasuryOperation, treasuryId } from "../lib/treasuryOperation";
 import { exportCsv } from "../lib/exportCsv";
 import type { TreasuryAction, TreasuryFields } from "../lib/treasuryOperation";
 
-interface Entry { id: number; date: string; amount: number | null; reason: string; seller: string; type?: string; kind?: string; status?: string; payment_method?: string }
+interface Entry { id: number; date: string; amount: number | null; reason: string; seller: string; employee?: string; type?: string; kind?: string; status?: string; payment_method?: string }
 interface TreasuryData {
   permissions: string[];
   banks: { id: number; label: string; balance: number | null; opening?: number; closing?: number; period_flow?: number }[];
@@ -26,6 +26,8 @@ function fieldsNow(): TreasuryFields {
 }
 const money = (value: number | null | undefined) => value == null ? "Non disponible" : `${value.toLocaleString("fr-FR")} FCFA`;
 const indicators: Record<string, string> = { sales: "Ventes nettes", expenses: "Dépenses", receipts: "Recettes hors transferts", cash_in: "Mouvements entrants", cash_out: "Mouvements sortants", deposits: "Versements validés", withdrawals: "Retraits bancaires", advances: "Avances au personnel", expected_cash_sessions: "Soldes attendus des sessions de la période" };
+const operationLabels: Record<string, string> = { ...labels, cash_movement_create: "Mouvement de caisse" };
+const movementLabels: Record<string, string> = { movement: "Mouvement", correction: "Correction", transfer: "Transfert", withdrawal: "Retrait bancaire", advance: "Avance", in: "Entrée", out: "Sortie" };
 
 export default function TreasuryOperations({ mobile = false, token = "", period, sort = "desc", actions, onApplied }: {
   mobile?: boolean; token?: string; period?: { date_from: string; date_to: string }; sort?: "asc" | "desc";
@@ -125,11 +127,11 @@ export default function TreasuryOperations({ mobile = false, token = "", period,
       <button className="btn-primary" disabled={busy || (mobile && !data?.available)}>{busy ? "Enregistrement…" : mobile ? "Envoyer au magasin" : "Enregistrer"}</button>
     </form>}
     <button className="btn-ghost" onClick={() => void load().catch((error) => setError(apiErrorMessage(error)))}>Actualiser les opérations</button>
-    {mobile && <ul className="space-y-2 text-sm">{operations.map((row) => <li key={row.id} className="rounded border p-2">{row.kind} · {({ pending: "En attente", applied: "Appliquée", rejected: "Refusée" } as Record<string, string>)[row.status] ?? row.status}<p>{row.detail}</p></li>)}</ul>}
+    {mobile && <ul className="space-y-2 text-sm">{operations.map((row) => <li key={row.id} className="rounded border p-2">{operationLabels[row.kind] ?? row.kind} · {({ pending: "En attente", applied: "Appliquée", rejected: "Refusée" } as Record<string, string>)[row.status] ?? row.status}<p>{row.detail}</p></li>)}</ul>}
     {data && <>
       {mobile && <div className="space-y-1 text-sm"><p>Ventes nettes : {money(data.totals.sales)}</p><p>Dépenses : {money(data.totals.expenses)}</p><p>Recettes hors transferts : {money(data.totals.receipts)}</p><p>Mouvements entrants : {money(data.totals.cash_in)} · sortants : {money(data.totals.cash_out)}</p><p>Somme des soldes attendus des sessions de la période : {money(data.totals.expected_cash_sessions)}</p></div>}
       {data.banks.map((row) => <p key={row.id} className="text-sm">{row.label} · Solde actuel : {money(row.balance)}{row.closing != null && <> · Début de période : {money(row.opening)} · Fin de période : {money(row.closing)}</>}</p>)}
-      {([['movements', 'Mouvements de caisse'], ['deposits', 'Versements'], ['withdrawals', 'Retraits bancaires'], ['advances', 'Avances au personnel']] as const).map(([key, label]) => <details key={key}><summary className="cursor-pointer text-sm font-semibold">{label} ({data[key].length})</summary><ul className="space-y-2 py-2 text-sm">{data[key].map((row) => <li key={row.id} className="rounded border p-2">{new Date(row.date).toLocaleString('fr-FR')} · {row.kind ?? row.type ?? ''} · {money(row.amount)}<p>{row.reason} · {row.seller} · {row.payment_method} {row.status}</p></li>)}</ul></details>)}
+      {([['movements', 'Mouvements de caisse'], ['deposits', 'Versements'], ['withdrawals', 'Retraits bancaires'], ['advances', 'Avances au personnel']] as const).map(([key, label]) => <details key={key}><summary className="cursor-pointer text-sm font-semibold">{label} ({data[key].length})</summary><ul className="space-y-2 py-2 text-sm">{data[key].map((row) => <li key={row.id} className="rounded border p-2">{new Date(row.date).toLocaleString('fr-FR')} · {movementLabels[row.kind ?? ''] ?? ''} {movementLabels[row.type ?? ''] ?? ''} · {money(row.amount)}<p>{row.employee ? `${row.employee} · ` : ''}{row.reason} · {row.seller} · {row.payment_method} {row.status}</p></li>)}</ul></details>)}
       {mobile && can("rapports_exporter") && <div className="flex gap-2"><button className="btn-ghost" onClick={() => void exportReport("pdf")}>Exporter PDF</button><button className="btn-ghost" onClick={() => void exportReport("xls")}>Exporter Excel</button></div>}
     </>}
   </section>;

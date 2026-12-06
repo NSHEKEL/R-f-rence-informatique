@@ -101,6 +101,7 @@ class TreasuryOperationsTests(unittest.TestCase):
         self.assertEqual(self.balance(), 925)
         self.assertEqual(self.db.query(Expense).count(), 0)
         self.assertEqual(self.db.query(StaffAdvance).count(), 1)
+        self.assertEqual(snapshot(self.db)["advances"][0]["employee"], self.employee.full_name)
         with self.assertRaises(HTTPException):
             cash.new_movement(self.db, CashMovementCreate(type="out", kind="correction", amount=5, reason="   "), self.user)
         for handler, command in [(treasury.new_advance, advance), (cash.new_movement, payload),
