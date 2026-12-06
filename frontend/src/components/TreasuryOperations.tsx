@@ -95,6 +95,7 @@ export default function TreasuryOperations({ mobile = false, token = "", period,
     if (mobile && activeAction) form.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   }, [mobile, activeAction, allowed.length]);
   function chooseAction(next?: TreasuryAction) {
+    if (mobile && next && !showForm) setFields((current) => ({ ...current, date: fieldsNow().date }));
     if (next) setAction(next);
     if (mobile) {
       if (onFormActionChange) onFormActionChange(next);
