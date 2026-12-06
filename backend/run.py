@@ -33,19 +33,11 @@ from dotenv import load_dotenv
 # app.paths is light: import it before the heavy modules so the boot markers
 # can be written even when one of them fails (a crash there used to leave no
 # log at all, which made the frozen selftest undebuggable).
-from app.paths import data_dir
+from app.paths import data_dir, log_path, open_logs_directory
 
 
 def _log_path() -> Path:
-    system = os.getenv("USERNAME", "").upper() == "SYSTEM" or "systemprofile" in str(Path.home()).lower()
-    local = os.getenv("LOCALAPPDATA")
-    directory = Path(local) / "EasyGest" / "Logs" if local and not system else data_dir() / "Logs"
-    try:
-        directory.mkdir(parents=True, exist_ok=True)
-    except OSError:
-        directory = data_dir() / "Logs"
-        directory.mkdir(parents=True, exist_ok=True)
-    return directory / "easygest.log"
+    return log_path()
 
 
 _file_handler = logging.FileHandler(_log_path(), encoding="utf-8")
@@ -92,6 +84,7 @@ for _env in _env_files:
     load_dotenv(_env, override=False)
 from app import escpos, printing  # noqa: E402
 from app.version import APP_NAME, APP_VERSION  # noqa: E402
+from app.server_power import prevent_server_sleep  # noqa: E402
 
 _boot("imports ok")
 
@@ -275,6 +268,14 @@ class DesktopApi:
                 threading.Event().wait(0.05)
             _ = task.Result
 
+    def log_info(self) -> dict:
+        path = log_path()
+        return {"folder": str(path.parent), "file": str(path), "can_open": hasattr(os, "startfile")}
+
+    def open_logs_folder(self, folder: str = "") -> dict:
+        open_logs_directory(folder)
+        return {"opened": True}
+
     def choose_folder(self) -> str:
         """Real Windows folder picker used to select the backup folder."""
         import webview
@@ -371,6 +372,7 @@ class DesktopApi:
         the page can fall back on the browser printer.
         """
         try:
+            started = time.perf_counter()
             data = json.loads(payload)
             problem = self._printer_problem(str(data.get("printer", "")))
             if problem:
@@ -398,13 +400,26 @@ class DesktopApi:
                 isinstance(value, int)
             )
             stream = escpos.build(lines, bool(data.get("cut", True)), line_spacing=data.get('line_spacing')) * copies
+            logging.getLogger(__name__).warning("PRINT_TIMING stage=raw_render duration_ms=%.3f", (time.perf_counter() - started) * 1000)
             if kick:
                 stream += kick
             escpos.send(stream, str(data.get("printer", "")))
+        except escpos.PrintUnavailable as error:
+            return "UNAVAILABLE:" + str(error)
         except Exception as error:  # noqa: BLE001 - no printer, bad driver...
             traceback.print_exc()
             return str(error) or "Impression directe indisponible"
+        finally:
+            logging.getLogger(__name__).warning("PRINT_TIMING stage=native_raw duration_ms=%.3f", (time.perf_counter() - started) * 1000)
         return ""
+
+    def print_metrics(self, payload: str) -> None:
+        try:
+            data = json.loads(payload)
+            duration = max(0.0, min(float(data["duration_ms"]), 3600000.0))
+            logging.getLogger(__name__).warning("PRINT_TIMING stage=frontend_render duration_ms=%.3f", duration)
+        except (ValueError, KeyError, TypeError):
+            return
 
     def print_page(
         self, width_mm: float, height_mm: float, margin_mm: float
@@ -443,6 +458,7 @@ class DesktopApi:
             traceback.print_exc()
             return False
 
+        started = time.perf_counter()
         problem = self._printer_problem(printer_name)
         if problem:
             logging.getLogger(__name__).warning("Impression HTML — %s", problem)
@@ -502,6 +518,8 @@ class DesktopApi:
         except Exception:  # noqa: BLE001
             log.exception("Impression HTML — échec")
             return False
+        finally:
+            log.warning("PRINT_TIMING stage=html_native duration_ms=%.3f", (time.perf_counter() - started) * 1000)
 
     def toggle_fullscreen(self) -> bool:
         """Full screen for the counter: the web API alone cannot resize the
@@ -758,11 +776,9 @@ def _selftest(url: str) -> None:
 
 
 def _auto_update() -> None:
-    """Install a version downloaded earlier, then keep preparing the next one.
-
-    Nothing is asked and nothing is shown: the workstation of a seller or of a
-    stock manager updates itself at start like the administrator's one.
-    """
+    """Automatic installation is opt-in, including already staged versions."""
+    if os.getenv("EASYGEST_AUTO_UPDATE", "0") != "1":
+        return
     from app import updater
 
     try:
@@ -783,6 +799,7 @@ def main() -> None:
     if not SELFTEST:
         _auto_update()
     port, started = _start_backend(DEFAULT_PORT, reuse=not SELFTEST)
+    prevent_server_sleep(not SELFTEST and (HEADLESS or HOST not in {"127.0.0.1", "localhost", "::1"}))
     url = f"http://127.0.0.1:{port}"
 
     if SELFTEST:

@@ -1,4 +1,7 @@
 import axios from "axios";
+import { desktopOffline } from "../lib/desktopOffline";
+
+const requestStarted = new WeakMap<object, number>();
 
 const SERVER_URL_KEY = "ri_server_url";
 
@@ -70,20 +73,87 @@ export function setServerUrl(url: string): void {
 const api = axios.create();
 
 // Resolved per request so a new server address applies without a reload.
-api.interceptors.request.use((config) => {
+api.interceptors.request.use(async (config) => {
+  requestStarted.set(config, Date.now());
   config.baseURL = `${getServerUrl()}/api`;
+  let workstation = localStorage.getItem("ri_workstation_id");
+  if (!workstation) {
+    workstation = `poste-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    localStorage.setItem("ri_workstation_id", workstation);
+  }
+  config.headers["X-Workstation-Name"] = workstation;
   const token = localStorage.getItem("ri_token");
   if (token) {
     config.headers.Authorization = `Bearer ${token}`;
+  }
+  if (desktopOffline.available()) {
+    const state = desktopOffline.state();
+    const path = (config.url || "").split("?")[0];
+    const method = (config.method || "get").toUpperCase();
+    if (desktopOffline.writesEnabled === false && method === "POST" && path === "/cash-sessions/close") {
+      const payload = typeof config.data === "string" ? JSON.parse(config.data) : config.data;
+      const current = await desktopOffline.command<{ pending: number }>("closure_check", { cash_session_id: payload?.cash_session_id });
+      if (current.pending) {
+        const message = "Des opérations locales de cette caisse restent à rapprocher. Clôture bloquée : attendez leur synchronisation ou faites vérifier le journal par un administrateur. Ne ressaisissez pas ces opérations.";
+        throw new axios.AxiosError(message, "ERR_BAD_REQUEST", config, undefined, { status: 409, statusText: "Conflict", data: { detail: message, code: "local_pending_before_close" }, headers: {}, config });
+      }
+    }
+    const cash = path.startsWith("/cash-sessions");
+    const scan = method === "GET" && path.startsWith("/products/by-code/");
+    const posScan = scan && config.headers["X-Easygest-POS"] === "1";
+    if (posScan) config.timeout = desktopOffline.writesEnabled === false ? 1500 : 800;
+    const cached = ["/auth/me", "/permissions/me", "/settings/company", "/settings/printing", "/settings/pos-display", "/categories", "/license"].includes(path);
+    if (desktopOffline.writesEnabled !== false && !state.locked && (((cash && (state.journal_session || !state.online)) || (scan && (!state.online || (posScan && state.server_reachable === false))) || (path === "/accounting/expenses" && method === "POST" && !state.online)) || (cached && !state.online))) {
+      config.headers["X-Easygest-Journal"] = "1";
+      config.adapter = async () => ({ data: await desktopOffline.command("request", { method, path, data: typeof config.data === "string" ? JSON.parse(config.data) : config.data }), status: 200, statusText: "OK", headers: {}, config });
+    }
+    if (desktopOffline.writesEnabled === false) {
+      config.timeout ||= 10000;
+    } else if (state.locked && !state.online && ["/auth/me", "/permissions/me"].includes(path)) {
+      config.timeout = 800;
+    } else if (!state.online) config.timeout = Math.min(config.timeout || 1500, 1500);
   }
   return config;
 });
 
 api.interceptors.response.use(
-  (response) => response,
-  (error) => {
-    if (error.response?.status === 401) {
+  async (response) => {
+    const posScan = response.config.headers["X-Easygest-POS"] === "1" && response.config.url?.startsWith("/products/by-code/");
+    if (!posScan && desktopOffline.available() && !desktopOffline.state().locked && response.config.method === "get" && response.config.headers["X-Easygest-Journal"] !== "1") {
+      await desktopOffline.command("remember", { path: response.config.url || "", data: response.data, access_token: String(response.config.headers.Authorization || "").replace(/^Bearer /, "") }).catch(() => {});
+    }
+    return response;
+  },
+  async (error) => {
+    const serverOnlyDesktop = desktopOffline.writesEnabled === false && (desktopOffline.available() || desktopOffline.local());
+    const remoteDenial = (error.response?.status === 401 || (error.response?.status === 403 &&
+      (error.config?.url === "/auth/me" || error.response?.data?.detail === "Compte désactivé"))) &&
+      error.config?.headers?.["X-Easygest-Journal"] !== "1";
+    if (desktopOffline.writesEnabled === false && desktopOffline.available() && error.config) {
+      void desktopOffline.command("network_event", { kind: remoteDenial ? "disconnect" : "request_failed", target: (error.config.baseURL || "") + (error.config.url || ""), error: error.code || "HTTP", status: error.response?.status ?? null, duration_ms: Date.now() - (requestStarted.get(error.config) ?? Date.now()) }).catch(() => {});
+    }
+    if (desktopOffline.writesEnabled === false && (desktopOffline.available() || desktopOffline.local()) && !error.response) {
+      error.message = desktopOffline.state().network_outage === false ? "Réponse du serveur non reçue — réessayez sans modifier le ticket." : "Serveur local indisponible — reconnexion automatique…";
+      void desktopOffline.refresh(true).catch(() => {});
+      return Promise.reject(error);
+    }
+    if (desktopOffline.available() && !error.response && !desktopOffline.state().locked) {
+      const path = error.config?.url || "";
+      if (path.startsWith("/cash-sessions") || ((error.config?.method || "get").toLowerCase() === "get")) {
+        const data = await desktopOffline.command("request", { method: (error.config?.method || "get").toUpperCase(), path, data: error.config?.data ? JSON.parse(error.config.data) : undefined });
+        void desktopOffline.refresh().catch(() => {});
+        return { data, status: 200, statusText: "OK", headers: {}, config: error.config };
+      }
+    }
+    if (desktopOffline.available() && error.config && (error.response ? [401, 403].includes(error.response.status) : error.config.url !== "/sales") && error.config.headers?.["X-Easygest-Journal"] !== "1") {
+      void desktopOffline.refresh(true).catch(() => {});
+    }
+    if (error.response?.status === 401 || (serverOnlyDesktop && remoteDenial)) {
       localStorage.removeItem("ri_token");
+      if (serverOnlyDesktop) {
+        localStorage.removeItem("ri_auth_cache");
+        window.dispatchEvent(new Event("ri:account-denied"));
+      }
       if (window.location.pathname !== "/login") {
         window.location.href = "/login";
       }
@@ -107,12 +177,13 @@ export const localApi = axios.create();
  */
 export function localBaseUrl(): string {
   const { hostname, origin, port } = window.location;
-  if (["127.0.0.1", "::1", "localhost"].includes(hostname)) return `${origin}/api`;
+  if (["127.0.0.1", "::1", "[::1]", "localhost"].includes(hostname)) return `${origin}/api`;
   return `http://127.0.0.1:${port || DEFAULT_PORT}/api`;
 }
 
 localApi.interceptors.request.use((config) => {
   config.baseURL = localBaseUrl();
+  if (["/settings/printers", "/settings/printers/diagnose"].includes(config.url || "")) config.timeout = 5000;
   const token = localStorage.getItem("ri_token");
   if (token) config.headers.Authorization = `Bearer ${token}`;
   return config;

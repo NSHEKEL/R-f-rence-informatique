@@ -8,6 +8,9 @@ from ..database import get_db
 from ..models import (
     BankAccount,
     BankDeposit,
+    BankWithdrawal,
+    Expense,
+    StaffAdvance,
     CashSession,
     Notification,
     User,
@@ -56,7 +59,10 @@ def _account_balance(db: Session, account_id: int) -> float:
         )
         .all()
     )
-    return sum(row.amount or 0 for row in rows)
+    withdrawals = sum(row.amount or 0 for row in db.query(BankWithdrawal).filter_by(account_id=account_id))
+    expenses = sum(row.amount or 0 for row in db.query(Expense).filter_by(bank_account_id=account_id))
+    advances = sum(row.amount or 0 for row in db.query(StaffAdvance).filter_by(bank_account_id=account_id))
+    return sum(row.amount or 0 for row in rows) - withdrawals - expenses - advances
 
 
 def _account_out(db: Session, account: BankAccount, user: User) -> BankAccountOut:
@@ -155,6 +161,13 @@ def create_deposit(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_permission("versements_gerer")),
 ):
+    deposit = new_deposit(db, payload, current_user)
+    db.commit()
+    db.refresh(deposit)
+    return _deposit_out(deposit)
+
+
+def new_deposit(db, payload, current_user):
     """Record a cash deposit from a till to a bank account.
 
     It is an internal treasury transfer — never a sale, never revenue.
@@ -203,9 +216,8 @@ def create_deposit(
         created_by_id=current_user.id,
     )
     db.add(deposit)
-    db.commit()
-    db.refresh(deposit)
-    return _deposit_out(deposit)
+    db.flush()
+    return deposit
 
 
 def _deposit_or_404(db: Session, deposit_id: int) -> BankDeposit:

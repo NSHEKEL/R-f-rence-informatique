@@ -1,18 +1,21 @@
 import { apiErrorMessage } from "../lib/apiErrors";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import axios from "axios";
 import { Link } from "react-router-dom";
 import { CheckCircle2, Lock, Printer, ShoppingCart, Unlock, Wallet } from "lucide-react";
-import api, { formatXOF } from "../api/client";
+import api, { formatXOF, getServerUrl } from "../api/client";
+import { flushReceipts, receiptEntries } from "../lib/receiptQueue";
+import { durableReceiptStorage } from "../lib/receiptStorage";
 import type { CashMovement, CashSession, CashSessionDetail, ReceiptFormat } from "../types";
+import TreasuryOperations from "../components/TreasuryOperations";
 import CashTicket, { type CashTicketKind } from "../components/CashTicket";
 import ZReport, { type ZReportData } from "../components/ZReport";
 import Modal from "../components/Modal";
-import PrinterHint from "../components/PrinterHint";
+import AutomaticDocumentPrint from "../components/AutomaticDocumentPrint";
 import CashExpenses from "../components/CashExpenses";
 import CashProductMovements from "../components/CashProductMovements";
+import GlobalCash from "../components/GlobalCash";
 import { enterFullscreen, leaveFullscreen } from "../lib/fullscreen";
-import { printReceipt } from "../lib/print";
 import { useAuth } from "../context/AuthContext";
 import { useTill } from "../context/TillContext";
 import { useCompany } from "../context/CompanyContext";
@@ -23,47 +26,59 @@ import { useSyncVersion } from "../context/SyncContext";
  * Selling happens on the dedicated POS screen.
  */
 export default function Caisse() {
-  const { user, isAdmin, can } = useAuth();
+  const { user, isAdmin, can, logout, recoveryWarning } = useAuth();
   const canBalances = can("soldes_consulter");
   const canClosures = can("clotures_consulter");
   const canZ = canBalances && (canClosures || can("caisse_z"));
   const canEntry = can("caisse_operations") || can("recette_enregistrer");
   const canExit = can("caisse_operations");
-  const { refresh: refreshTill } = useTill();
+  const { today, loading: tillLoading, refresh: refreshTill, readError: tillReadError } = useTill();
   const { company, printing } = useCompany();
   const version = useSyncVersion();
 
-  const [today, setToday] = useState<CashSessionDetail | null>(null);
   const [history, setHistory] = useState<CashSession[]>([]);
   const [openingBalance, setOpeningBalance] = useState("0");
   const [note, setNote] = useState("");
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const [movements, setMovements] = useState<CashMovement[]>([]);
+  const [movementsStatus, setMovementsStatus] = useState<"loading" | "ready" | "unavailable">("ready");
+  const loadGeneration = useRef(0);
   const [movementType, setMovementType] = useState<"in" | "out">("in");
   const [movementAmount, setMovementAmount] = useState("");
   const [movementReason, setMovementReason] = useState("");
 
   const [closeOpen, setCloseOpen] = useState(false);
+  const [closeSessionId, setCloseSessionId] = useState<number | null>(null);
   const [countedBalance, setCountedBalance] = useState("0");
   const [closeNote, setCloseNote] = useState("");
+  const [keptBalance, setKeptBalance] = useState("0");
+  const [closedChoice, setClosedChoice] = useState(false);
 
-  const [ticket, setTicket] = useState<{
-    session: CashSessionDetail;
-    kind: CashTicketKind;
-  } | null>(null);
-  const [zReport, setZReport] = useState<ZReportData | null>(null);
+  const [printJob, setPrintJob] = useState<
+    { session: CashSessionDetail; kind: CashTicketKind } | { report: ZReportData }
+  | null>(null);
   const format: ReceiptFormat = printing.receipt.width;
 
   const load = useCallback(async () => {
-    const [session, sessions] = await Promise.all([
-      api.get<CashSessionDetail | null>("/cash-sessions/today"),
-      canClosures ? api.get<CashSession[]>("/cash-sessions", { params: { limit: 15 } }) : Promise.resolve({ data: [] }),
-    ]);
-    setToday(session.data);
+    const generation = ++loadGeneration.current;
+    const session = { data: today };
+    const sessions = canClosures ? await api.get<CashSession[]>("/cash-sessions", { params: { limit: 15 } }) : { data: [] };
+    if (generation !== loadGeneration.current) return;
     setHistory(sessions.data);
-    setMovements(session.data ? (await api.get<CashMovement[]>(`/cash-sessions/${session.data.id}/movements`)).data : []);
-  }, [canClosures]);
+    setMovements([]);
+    setMovementsStatus(session.data ? "loading" : "ready");
+    if (session.data) {
+      try {
+        const rows = (await api.get<CashMovement[]>(`/cash-sessions/${session.data.id}/movements`)).data;
+        if (generation !== loadGeneration.current) return;
+        setMovements(rows);
+        setMovementsStatus("ready");
+      } catch {
+        if (generation === loadGeneration.current) setMovementsStatus("unavailable");
+      }
+    }
+  }, [canClosures, today]);
 
   useEffect(() => {
     load().catch(() => setError("Impossible de charger la caisse"));
@@ -71,14 +86,11 @@ export default function Caisse() {
 
   const showTicket = useCallback(
     (session: CashSessionDetail, kind: CashTicketKind, auto: boolean) => {
-      if (!canBalances || (kind === "close" && !canZ)) return;
-      setTicket({ session, kind });
-      if (auto && company?.auto_print_cash !== false) {
-        // Let the print copy mount before asking the browser to print.
-        window.setTimeout(() => printReceipt(format, printing.receipt), 400);
-      }
+      if (!canBalances || (kind === "close" && !canZ) || (auto && company?.auto_print_cash === false)) return false;
+      setPrintJob({ session, kind });
+      return true;
     },
-    [company?.auto_print_cash, format, printing.receipt, canBalances, canZ]
+    [company?.auto_print_cash, canBalances, canZ]
   );
 
   async function addMovement() {
@@ -100,6 +112,10 @@ export default function Caisse() {
   }
 
   async function openTill() {
+    if (tillLoading) return;
+    if (printJob) return;
+    if (recoveryWarning) { setError(recoveryWarning); return; }
+    if (tillReadError) { setError(tillReadError); return; }
     setSaving(true);
     setError("");
     try {
@@ -109,6 +125,7 @@ export default function Caisse() {
       });
       setNote("");
       setOpeningBalance("0");
+      sessionStorage.removeItem("ri_till_closed");
       await load();
       await refreshTill();
       // The counter works better without the desktop around it; the header
@@ -116,8 +133,12 @@ export default function Caisse() {
       if (!isAdmin) await enterFullscreen();
       showTicket(res.data, "open", true);
     } catch (err) {
+      await load().catch(() => {});
+      await refreshTill().catch(() => {});
       if (axios.isAxiosError(err)) {
-        setError(apiErrorMessage(err.response?.data?.detail, "Impossible d'ouvrir la caisse"));
+        setError(apiErrorMessage(err.response?.data, err.message || "Impossible d'ouvrir la caisse") + (err.response?.status ? ` (HTTP ${err.response.status})` : ""));
+      } else {
+        setError(err instanceof Error ? err.message : "Impossible d'ouvrir la caisse");
       }
     } finally {
       setSaving(false);
@@ -125,22 +146,35 @@ export default function Caisse() {
   }
 
   async function closeTill() {
+    if (recoveryWarning) { setError(recoveryWarning); return; }
+    if (closeSessionId == null) { setError("Actualisez la caisse avant de confirmer sa clôture."); return; }
+    if (printJob) { setError("Attendez la fin de l'impression avant de fermer la caisse."); return; }
     setSaving(true);
     setError("");
     try {
+      await flushReceipts().catch(() => {});
+      if ((await receiptEntries(durableReceiptStorage())).some((entry) => JSON.parse(entry.scope)[0] === getServerUrl() && entry.payload.cash_session_id === closeSessionId && ["pending", "refused"].includes(entry.state))) {
+        setError("Clôture différée : des tickets de cette caisse restent à transmettre ou à rapprocher dans Paramètres.");
+        return;
+      }
       const res = await api.post<CashSessionDetail>("/cash-sessions/close", {
+        cash_session_id: closeSessionId,
         closing_balance: Number(countedBalance) || 0,
+        kept_balance: Number(keptBalance) || 0,
         note: closeNote,
       });
       setCloseOpen(false);
       setCloseNote("");
-      await load();
+      sessionStorage.setItem("ri_till_closed", "1");
       await refreshTill();
       await leaveFullscreen();
+      setClosedChoice(true);
       showTicket(res.data, "close", true);
     } catch (err) {
       if (axios.isAxiosError(err)) {
         setError(apiErrorMessage(err.response?.data?.detail, "Impossible de fermer la caisse"));
+      } else {
+        setError("Clôture non confirmée : vérifiez la file de tickets dans Paramètres. Originaux conservés.");
       }
     } finally {
       setSaving(false);
@@ -148,13 +182,16 @@ export default function Caisse() {
   }
 
   async function showZ(sessionId: number) {
+    if (printJob) return;
     setError("");
     try {
       const res = await api.get<ZReportData>(`/cash-sessions/${sessionId}/z`);
-      setZReport(res.data);
+      setPrintJob({ report: res.data });
     } catch (err) {
       if (axios.isAxiosError(err)) {
         setError(apiErrorMessage(err.response?.data?.detail, "État Z indisponible"));
+      } else {
+        setError(err instanceof Error ? `État Z indisponible : ${err.message}` : "État Z indisponible");
       }
     }
   }
@@ -177,6 +214,10 @@ export default function Caisse() {
           {error}
         </div>
       )}
+
+      {isAdmin && <GlobalCash />}
+
+      {Boolean(today?.data_warnings?.length) && <div role="alert" className="rounded-xl bg-amber-50 px-4 py-3 text-sm text-amber-900"><p className="font-semibold">Données de caisse à vérifier — originaux conservés</p><ul className="list-inside list-disc">{today!.data_warnings!.map((warning) => <li key={warning}>{warning}</li>)}</ul></div>}
 
       {!today && (
         <div className="card space-y-4 p-6">
@@ -218,7 +259,7 @@ export default function Caisse() {
           <button
             className="btn-primary w-full py-3 text-base sm:w-auto"
             onClick={openTill}
-            disabled={saving}
+            disabled={saving || tillLoading || Boolean(tillReadError)}
           >
             <Unlock size={16} />
             {saving ? "Ouverture..." : "Ouvrir ma caisse"}
@@ -250,17 +291,19 @@ export default function Caisse() {
             <div className="ml-auto flex flex-wrap gap-2">
               {canBalances && <button
                 className="btn-ghost"
+                disabled={!!printJob}
                 onClick={() => showTicket(today, "open", false)}
               >
                 <Printer size={16} /> Ticket d'ouverture
               </button>}
-              {canZ && <button className="btn-ghost" onClick={() => showZ(today.id)}>
+              {canZ && <button className="btn-ghost" disabled={!!printJob} onClick={() => showZ(today.id)}>
                 <Printer size={16} /> État Z
               </button>}
               {closed && canZ && (
                 <button
                   className="btn-ghost"
                   onClick={() => showTicket(today, "close", false)}
+                  disabled={!!printJob}
                 >
                   <Printer size={16} /> Ticket de fermeture
                 </button>
@@ -270,7 +313,9 @@ export default function Caisse() {
                   {can("caisse_fermer") && (
                     <button
                       className="btn-ghost"
+                      disabled={Boolean(recoveryWarning)}
                       onClick={() => {
+                        setCloseSessionId(today.id);
                         setCountedBalance(today.expected_cash == null ? "" : String(today.expected_cash));
                         setCloseNote("");
                         setCloseOpen(true);
@@ -291,7 +336,10 @@ export default function Caisse() {
             {[
               ["Fonds d'ouverture", formatXOF(today.opening_balance)],
               ["Ventes espèces", formatXOF(today.cash_sales)],
-              ["Autres paiements", formatXOF(today.other_sales)],
+              [today.mobile_money_to_cash ? "Ventes Mobile Money (converti en espèces)" : "Ventes Mobile Money", formatXOF(today.payment_groups?.mobile_money ?? 0)],
+              ["Ventes bancaires", formatXOF(today.payment_groups?.bank ?? 0)],
+              ["Crédit (non encaissé)", formatXOF(today.payment_groups?.credit ?? 0)],
+              ["Autres moyens", formatXOF(today.payment_groups?.other ?? 0)],
               ["Ventes brutes", formatXOF(today.total_sales ?? (today.cash_sales ?? 0) + (today.other_sales ?? 0))],
               ["Retours / remboursements (tous modes)", formatXOF(today.refunds_total ?? today.cash_refunds)],
               ["Ventes nettes après retours", formatXOF(today.net_sales ?? (today.cash_sales ?? 0) + (today.other_sales ?? 0) - (today.cash_refunds ?? 0))],
@@ -300,6 +348,8 @@ export default function Caisse() {
               ["Sorties de caisse", formatXOF(today.exits_total)],
               ["Règlements espèces nets", formatXOF(today.cash_settlements)],
               ["Remboursements espèces", formatXOF(today.cash_refunds)],
+              ["Montant remis au patron", formatXOF(today.remitted_amount)],
+              ["Montant restant en caisse", formatXOF(today.kept_balance)],
               [
                 closed ? "Solde compté" : "Solde attendu",
                 formatXOF(
@@ -400,15 +450,16 @@ export default function Caisse() {
           <div><label className="label">Motif obligatoire</label><input className="input" maxLength={1000} required value={movementReason} onChange={(e) => setMovementReason(e.target.value)} /></div>
           <button className="btn-primary self-end" disabled={saving || !movementReason.trim()}>Enregistrer</button>
         </form>}
-        <div className="overflow-x-auto"><table className="w-full text-sm">
+        {movementsStatus === "loading" ? <p role="status" className="py-3 text-sm text-slate-500">Chargement des mouvements…</p> : movementsStatus === "unavailable" ? <p role="alert" className="rounded-xl bg-amber-50 p-3 text-sm text-amber-900">Mouvements indisponibles sur ce poste. Reconnectez-vous pour les charger.</p> : <div className="overflow-x-auto"><table className="w-full text-sm">
           <thead><tr className="border-b text-left"><th className="py-2">Date</th><th>Opération</th><th>Motif</th><th>Poste</th><th className="text-right">Montant</th></tr></thead>
           <tbody>{movements.map((m) => <tr key={m.id} className="border-b border-slate-100">
-            <td className="py-2">{new Date(m.created_at).toLocaleString("fr-FR")}</td><td>{m.type === "in" ? "Recette" : "Sortie"}</td><td>{m.reason}</td><td>{m.workstation || "—"}</td><td className="text-right">{formatXOF(m.amount)}</td>
+            <td className="py-2">{new Date(m.created_at).toLocaleString("fr-FR")}</td><td>{m.kind === "correction" ? "Correction · " : m.kind === "transfer" ? "Transfert · " : m.kind === "withdrawal" ? "Retrait bancaire · " : m.kind === "advance" ? "Avance · " : ""}{m.type === "in" ? "Entrée" : "Sortie"}</td><td>{m.reason}</td><td>{m.workstation || "—"}</td><td className="text-right">{formatXOF(m.amount)}</td>
           </tr>)}</tbody>
-        </table>{movements.length === 0 && <p className="py-3 text-sm text-slate-500">Aucun mouvement de caisse.</p>}</div>
+        </table>{movements.length === 0 && <p className="py-3 text-sm text-slate-500">Aucun mouvement de caisse.</p>}</div>}
       </div>}
 
       {today && <CashProductMovements session={today} history={history} version={version} />}
+      {today && <TreasuryOperations actions={["correction_in", "correction_out", "transfer_create"]} onApplied={async () => { await refreshTill(); await load(); }} />}
 
       {canClosures && <div className="card p-5">
         <h2 className="mb-3 text-sm font-bold text-slate-900">
@@ -506,7 +557,7 @@ export default function Caisse() {
             <button
               className="btn-primary"
               onClick={closeTill}
-              disabled={saving}
+              disabled={saving || Boolean(recoveryWarning)}
             >
               <Lock size={16} /> Fermer ma caisse
             </button>
@@ -518,7 +569,16 @@ export default function Caisse() {
             {[
               ["Fonds d'ouverture", formatXOF(today?.opening_balance)],
               ["Ventes espèces", formatXOF(today?.cash_sales)],
+              [today?.mobile_money_to_cash ? "Ventes Mobile Money (converti en espèces)" : "Ventes Mobile Money", formatXOF(today?.payment_groups?.mobile_money ?? 0)],
+              ["Ventes bancaires", formatXOF(today?.payment_groups?.bank ?? 0)],
+              ["Total général des ventes", formatXOF(today?.total_sales)],
+              ["Crédit (non encaissé)", formatXOF(today?.payment_groups?.credit ?? 0)],
+              ["Autres moyens", formatXOF(today?.payment_groups?.other ?? 0)],
               ["Solde attendu", formatXOF(today?.expected_cash)],
+              ["Dépenses (tous modes)", formatXOF(today?.expenses_total)],
+              ["Retours / remboursements", formatXOF(today?.refunds_total)],
+              ["Apports", formatXOF(today?.entries_total)],
+              ["Retraits / remises déjà effectuées", formatXOF(today?.exits_total)],
             ].map(([label, value]) => (
               <div key={label} className="rounded-xl bg-slate-50 p-3">
                 <p className="text-xs text-slate-400">{label}</p>
@@ -527,6 +587,7 @@ export default function Caisse() {
             ))}
           </div>
           <div>
+            <p className="text-xs">Solde physique avant remise au patron. {today?.mobile_money_to_cash ? "Les flux Mobile Money sont convertis en espèces ; les ventes ne sont pas recomptées." : "Les paiements électroniques restent séparés."}</p>
             <label className="label">Montant compté en caisse (FCFA)</label>
             <input
               autoFocus
@@ -536,6 +597,11 @@ export default function Caisse() {
               value={countedBalance}
               onChange={(e) => setCountedBalance(e.target.value)}
             />
+          </div>
+          <div>
+            <label className="label">Montant laissé en caisse (FCFA)</label>
+            <input className="input" type="number" min="0" max={Number(countedBalance) || 0} value={keptBalance} onChange={(e) => setKeptBalance(e.target.value)} />
+            <p className="text-sm">À remettre au patron : {formatXOF((Number(countedBalance) || 0) - (Number(keptBalance) || 0))}</p>
           </div>
           <div>
             <label className="label">
@@ -562,63 +628,22 @@ export default function Caisse() {
         </div>
       </Modal>
 
-      <Modal
-        open={zReport !== null}
-        onClose={() => setZReport(null)}
-        title={`État Z de caisse — session #${zReport?.session_id ?? ""}`}
-        footer={
-          <div className="no-print flex w-full justify-end gap-3">
-            <button className="btn-ghost" onClick={() => setZReport(null)}>
-              Fermer
-            </button>
-            <PrinterHint />
-            <button
-              className="btn-primary"
-              onClick={() => printReceipt(format, printing.receipt)}
-            >
-              <Printer size={16} /> Imprimer
-            </button>
-          </div>
-        }
-      >
-        {zReport && (
-          <ZReport report={zReport} company={company} format={format} />
-        )}
+      <Modal open={closedChoice} onClose={() => { if (!printJob) setClosedChoice(false); }} title="Caisse clôturée" footer={<>
+        <button className="btn-secondary" disabled={Boolean(printJob)} onClick={() => setClosedChoice(false)}>Rester connecté</button>
+        <button className="btn-primary" disabled={Boolean(printJob)} onClick={logout}>Se déconnecter</button>
+      </>}>
+        <p>Votre caisse est fermée. Ouvrez une nouvelle caisse avant toute vente.</p>
+        {printJob && <p>Impression du ticket en cours…</p>}
+        {error && <p role="alert" className="text-red-600">{error}</p>}
       </Modal>
-
-      <Modal
-        open={ticket !== null}
-        size="compact"
-        onClose={() => setTicket(null)}
-        title={
-          ticket?.kind === "close"
-            ? "Ticket de fermeture de caisse"
-            : "Ticket d'ouverture de caisse"
-        }
-        footer={
-          <div className="no-print flex w-full justify-end gap-3">
-            <button className="btn-ghost" onClick={() => setTicket(null)}>
-              Fermer
-            </button>
-            <PrinterHint />
-            <button
-              className="btn-primary"
-              onClick={() => printReceipt(format, printing.receipt)}
-            >
-              <Printer size={16} /> Imprimer
-            </button>
-          </div>
-        }
-      >
-        {ticket && (
-          <CashTicket
-            session={ticket.session}
-            company={company}
-            format={format}
-            kind={ticket.kind}
-          />
-        )}
-      </Modal>
+      {printJob && <AutomaticDocumentPrint config={printing.receipt} onDone={(message) => {
+        setPrintJob(null);
+        if (message) setError(message);
+      }}>
+        {"report" in printJob
+          ? <ZReport inline report={printJob.report} company={company} format={format} />
+          : <CashTicket inline session={printJob.session} company={company} format={format} kind={printJob.kind} />}
+      </AutomaticDocumentPrint>}
     </div>
   );
 }

@@ -1,0 +1,162 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const test = require('node:test');
+const vm = require('node:vm');
+const ts = require('typescript');
+const axios = require('axios');
+const compile = source => ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+const helper = {};
+vm.runInNewContext(compile(fs.readFileSync(`${__dirname}/src/lib/serverCheckout.ts`, 'utf8')), { exports: helper, Error });
+function storage() {
+  const values = new Map();
+  return { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value), removeItem: key => values.delete(key), values };
+}
+const payload = { client_id: 'original', payment_method: 'Crédit', items: [{ product_id: 1, quantity: 1 }], cash_session_id: 42 };
+
+test('lost response survives reload and changed payment; only the exact server request is replayed once', async () => {
+  const disk = storage(), received = new Map();
+  let calls = 0;
+  const post = async body => {
+    calls++;
+    if (received.has(body.client_id)) assert.equal(JSON.stringify(body), received.get(body.client_id));
+    received.set(body.client_id, JSON.stringify(body));
+    if (calls === 1) throw Error('response lost after commit');
+    return { reference: 'SERVER' };
+  };
+  await assert.rejects(helper.createServerCheckout(disk, 'shop:cashier').send(payload, post));
+  const restarted = helper.createServerCheckout(disk, 'shop:cashier');
+  assert.equal(restarted.hasPending(), true);
+  const result = await restarted.send({ ...payload, client_id: 'different', payment_method: 'Espèces' }, post);
+  assert.equal(result.reference, 'SERVER');
+  assert.equal(received.size, 1);
+  assert.equal(restarted.hasPending(), false);
+});
+
+test('empty cart, full disk and corrupt attempt fail closed; server errors keep the original', async () => {
+  const disk = storage(), checkout = helper.createServerCheckout(disk, 'shop:cashier');
+  let posts = 0;
+  const post = async () => { posts++; return {}; };
+  await assert.rejects(checkout.send(undefined, post), /vide/);
+  await assert.rejects(helper.createServerCheckout({ ...disk, setItem() { throw Error('full'); } }, 'shop:cashier').send(payload, post));
+  assert.equal(posts, 0);
+  await assert.rejects(checkout.send(payload, async () => { throw { response: { status: 500 } }; }));
+  assert.equal(checkout.hasPending(), true);
+  disk.setItem([...disk.values.keys()][0], 'corrupt');
+  await assert.rejects(checkout.send(payload, post));
+  assert.equal(posts, 0);
+  assert.equal(helper.createServerCheckout(disk, 'other-user').hasPending(), false);
+});
+
+test('a definite validation refusal permits correction without issuing any receipt', async () => {
+  const checkout = helper.createServerCheckout(storage(), 'shop:cashier');
+  await assert.rejects(checkout.send(payload, async () => { throw { response: { status: 422 } }; }, { restore() {} }));
+  assert.equal(checkout.hasPending(), false);
+});
+
+test('a definitive 409 packaging refusal frees the original so the corrected cart is sent', async () => {
+  const checkout = helper.createServerCheckout(storage(), 'shop:cashier');
+  await assert.rejects(checkout.send(payload, async () => { throw { response: { status: 409, data: { detail: 'Conditionnement modifié' } } }; }, { restore() {} }));
+  assert.equal(checkout.hasPending(), false);
+  const corrected = { ...payload, items: [{ product_id: 1, quantity: 2 }] };
+  await checkout.send(corrected, async body => { assert.equal(JSON.stringify(body), JSON.stringify(corrected)); return {}; });
+});
+
+test('authentication refusals after a lost response preserve the original for replay after login', async () => {
+  for (const status of [401, 403]) {
+    const checkout = helper.createServerCheckout(storage(), 'shop:cashier');
+    await assert.rejects(checkout.send(payload, async () => { throw Error('response lost'); }));
+    await assert.rejects(checkout.send(undefined, async () => { throw { response: { status } }; }));
+    assert.equal(checkout.hasPending(), true);
+    await checkout.send({ ...payload, client_id: 'changed' }, async body => { assert.equal(body.client_id, 'original'); return {}; });
+  }
+});
+
+test('a packaging refusal after reload restores the persisted editable draft before recovery is cleared', async () => {
+  const disk = storage(), draft = { cart: [{ product: { id: 1, name: 'Original' }, quantity: 2 }], note: 'Keep this basket' };
+  await assert.rejects(helper.createServerCheckout(disk, 'shop:cashier').send(payload, async () => { throw Error('response lost'); }, { draft, restore() {} }));
+  const restarted = helper.createServerCheckout(disk, 'shop:cashier');
+  let restored = false;
+  await assert.rejects(restarted.send(undefined, async () => { throw { response: { status: 409 } }; }, {
+    restore(original, saved) {
+      assert.equal(restarted.hasPending(), true);
+      assert.equal(original.client_id, payload.client_id);
+      assert.equal(JSON.stringify(saved), JSON.stringify(draft));
+      restored = true;
+    },
+  }));
+  assert.equal(restored, true);
+  assert.equal(restarted.hasPending(), false);
+});
+
+test('failed cart restoration retains the saved ticket instead of discarding it', async () => {
+  const checkout = helper.createServerCheckout(storage(), 'shop:cashier');
+  await assert.rejects(checkout.send(payload, async () => { throw { response: { status: 409 } }; }, { restore() { throw Error('cannot restore'); } }), /cannot restore/);
+  assert.equal(checkout.hasPending(), true);
+});
+
+test('a migrated uncertain original is retained for reconciliation after a definitive refusal', async () => {
+  const { queueLibrary, storage } = require('./receipt-queue-harness.cjs');
+  const disk = storage();
+  const original = { payload, draft: { cart: [{ product: { id: 1 }, quantity: 2 }], note: 'Original note' } };
+  disk.setItem('ri_server_checkout:' + encodeURIComponent('shop:7'), JSON.stringify(original));
+  const queue = queueLibrary.createReceiptQueue(disk, 'shop:7');
+  await queue.drain(async () => { throw { response: { status: 409, data: { detail: 'Conditionnement modifié' } } }; });
+  const [saved] = await queue.entries();
+  assert.equal(saved.state, 'refused'); assert.equal(saved.legacy.draft.note, 'Original note');
+  assert.equal(saved.legacy.draft.cart[0].quantity, 2);
+});
+
+test('desktop cash and scan always use LAN transport even with an active old journal; no fallback on outage', async () => {
+  const commands = [], requests = [], refreshes = [], output = {};
+  let down = false;
+  const state = { online: false, server_reachable: false, locked: false, journal_session: true, pending: [{ id: 'legacy' }] };
+  const transport = { ...axios, create: () => axios.create({ adapter: async config => {
+    requests.push(config);
+    if (down) throw new axios.AxiosError('down', 'ERR_NETWORK', config);
+    return { data: { id: 42 }, status: 200, statusText: 'OK', config, headers: {} };
+  } }) };
+  vm.runInNewContext(compile(fs.readFileSync(`${__dirname}/src/api/client.ts`, 'utf8').replaceAll('import.meta.env.VITE_API_URL', 'undefined')), {
+    exports: output, URL, Error,
+    localStorage: { ...storage(), getItem: key => key === 'ri_server_url' ? 'http://192.168.1.20:8000' : 'token' },
+    window: { location: { pathname: '/vente' } },
+    require: name => name === 'axios' ? { __esModule: true, default: transport } : { desktopOffline: {
+      available: () => true, writesEnabled: false, state: () => state,
+      command: async (action, params) => { commands.push(action); return action === 'closure_check' ? { pending: params.cash_session_id === 42 ? state.pending.length : 0 } : undefined; }, refresh: async sync => { refreshes.push(sync); return state; },
+    } },
+  });
+  for (const path of ['/cash-sessions/current', '/products/by-code/SCAN']) assert.equal((await output.default.get(path)).data.id, 42);
+  down = true;
+  for (const [method, path] of [['get', '/products/by-code/SCAN'], ['get', '/cash-sessions/current'], ['post', '/cash-sessions/open'], ['post', '/sales']]) {
+    await assert.rejects(output.default[method](path), /Serveur local indisponible/);
+  }
+  assert.equal(commands.includes('request'), false);
+  assert.equal(requests.every(request => request.baseURL === 'http://192.168.1.20:8000/api'), true);
+  assert.equal(refreshes.every(Boolean), true);
+  assert.equal(state.pending.length, 1);
+  down = false;
+  assert.equal((await output.default.post('/cash-sessions/close', { cash_session_id: 43 })).data.id, 42, 'Unrelated journals must not block a clean till');
+  const beforeClose = requests.length;
+  await assert.rejects(output.default.post('/cash-sessions/close', { cash_session_id: 42 }), /rapprocher/);
+  assert.equal(requests.length, beforeClose, 'A closure must never reach the server before the legacy journal is reconciled');
+  state.pending = [];
+  assert.equal((await output.default.post('/cash-sessions/close', { cash_session_id: 42 })).data.id, 42);
+});
+
+test('real checkout persists and prints locally without enabling the old offline journal', async () => {
+  const { checkoutHarness } = require('./receipt-queue-harness.cjs');
+  const app = checkoutHarness(); await app.click();
+  assert.equal(app.context.cart.length, 0); assert.equal(app.native.length, 1);
+  assert.equal((await app.queue.entries())[0].state, 'pending');
+  await assert.rejects(app.queue.drain(async () => { throw Error('server unavailable'); }));
+  assert.equal((await app.queue.entries())[0].state, 'pending');
+  assert.ok(app.errors.every(message => message === ''));
+});
+
+test('the next sale stays editable despite an unresolved provisional ticket', async () => {
+  const { checkoutHarness } = require('./receipt-queue-harness.cjs');
+  const app = checkoutHarness(); await app.click();
+  app.context.cart = [{ product: { id: 2 }, quantity: 1 }];
+  await app.click();
+  assert.equal((await app.queue.entries()).length, 2); assert.equal(app.native.length, 2);
+  assert.notEqual((await app.queue.entries())[0].payload.client_id, (await app.queue.entries())[1].payload.client_id);
+});

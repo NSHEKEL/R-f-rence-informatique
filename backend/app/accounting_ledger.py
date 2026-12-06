@@ -7,7 +7,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from sqlalchemy import select
 from sqlalchemy.orm import joinedload, selectinload
 
-from .models import (AccountingAccount, AccountingSetting, AppMigration, BankAccount, BankDeposit,
+from .models import (AccountingAccount, AccountingSetting, AppMigration, BankAccount, BankDeposit, BankWithdrawal, CashTransfer, StaffAdvance,
     CashMovement, Category, Debt, DebtPayment, Expense, Payslip, PayslipLine, Product, Purchase, Sale, SaleReturn, User)
 from .profits import line_revenue, unit_cost
 from . import stock
@@ -67,7 +67,7 @@ def configuration(db):
         "expense_categories": sorted({e.category or "Divers" for e in db.query(Expense)} | {"Achat marchandise", "Salaires", "Loyer", "Électricité / Eau", "Transport", "Divers"}),
         "payroll_deductions": sorted({line.label for line in db.query(PayslipLine).filter(PayslipLine.kind == "retenue")}),
         "purchases": [{"id": p.id, "reference": p.reference, "supplier": p.supplier_name} for p in db.query(Purchase).filter(Purchase.status != "Annulé")],
-        "debts": [{"id": d.id, "reference": d.reference, "party": d.party, "purchase_id": d.purchase_id, "amount": d.amount} for d in db.query(Debt).filter(Debt.kind == "dette")],
+        "debts": [{"id": d.id, "reference": d.reference, "party": d.party, "purchase_id": d.purchase_id, "amount": d.amount} for d in db.query(Debt).filter(Debt.kind == "dette", Debt.cancelled.is_not(True))],
         "users": [{"id": u.id, "name": u.name} for u in db.query(User)]}
 
 
@@ -187,7 +187,7 @@ def derive(db):
 
     for settlement in db.query(DebtPayment).options(joinedload(DebtPayment.debt).joinedload(Debt.sale)).filter(DebtPayment.cancelled.is_(False)):
         debt = settlement.debt
-        if debt.sale and debt.sale.status == "Annulée":
+        if debt.cancelled or debt.sale and debt.sale.status == "Annulée":
             continue
         def build_settlement(s=settlement, d=debt):
             if d.kind == "dette" and not d.purchase_id:
@@ -203,7 +203,7 @@ def derive(db):
             f"client:{debt.customer_id}" if debt.kind == "creance" else f"supplier:{debt.supplier_id}")
 
     for debt in db.query(Debt):
-        if debt.sale_id or debt.purchase_id:
+        if debt.cancelled or debt.sale_id or debt.purchase_id:
             continue
         def missing_principal():
             raise ValueError("Dette ou créance sans pièce d'origine liée : aucun solde initial n'est supposé")
@@ -211,7 +211,7 @@ def derive(db):
     for expense in db.query(Expense):
         operation("expense", expense, expense.date, "CA" if expense.payment_method == "Espèces" else "BQ",
             lambda e=expense: [(account(f"depense:{e.category or 'Divers'}"), money(e.amount), 0), (payment(e.payment_method, e.bank_account_id), 0, money(e.amount))])
-    for movement in db.query(CashMovement):
+    for movement in db.query(CashMovement).filter(CashMovement.return_id.is_(None), CashMovement.kind.in_(["movement", "correction"])):
         def build_movement(m=movement):
             cash, counterpart, amount = account("caisse"), account(f"mouvement:{m.type}"), money(m.amount)
             return [(cash, amount, 0), (counterpart, 0, amount)] if m.type == "in" else [(counterpart, amount, 0), (cash, 0, amount)]
@@ -222,6 +222,15 @@ def derive(db):
                 raise ValueError("Origine du versement non espèces non documentée")
             return [(account(f"banque:{d.account_id}"), money(d.amount), 0), (account("caisse"), 0, money(d.amount))]
         operation("bank_deposit", deposit, deposit.deposit_date, "BQ", build_deposit)
+    for withdrawal in db.query(BankWithdrawal):
+        operation("bank_withdrawal", withdrawal, withdrawal.date, "BQ", lambda row=withdrawal: [
+            (account("caisse"), money(row.amount), 0), (account(f"banque:{row.account_id}"), 0, money(row.amount))])
+    for transfer in db.query(CashTransfer):
+        operation("cash_transfer", transfer, transfer.date, "CA", lambda row=transfer: [
+            (account("caisse"), money(row.amount), 0), (account("caisse"), 0, money(row.amount))])
+    for advance in db.query(StaffAdvance):
+        operation("staff_advance", advance, advance.date, "CA" if advance.payment_method == "Espèces" else "BQ", lambda row=advance: [
+            (account("personnel"), money(row.amount), 0), (payment(row.payment_method, row.bank_account_id), 0, money(row.amount))])
     for payslip in db.query(Payslip).filter(Payslip.status.in_(["Validée", "Payée"])):
         def build_payroll(p=payslip):
             deductions = [(account(f"paie_retenue:{line.label}"), 0, money(line.amount)) for line in p.lines if line.kind == "retenue" and line.amount]
@@ -278,6 +287,8 @@ def report(db, kind, start, end, account_filter=None, user_id=None, operation_ty
         headers = ["Type", "Tiers", "Pièce", "Source", "Date", "Échéance", "Montant", "Réglé à date", "Reste à date"]
         rows = []
         for debt in db.query(Debt).options(selectinload(Debt.payments), joinedload(Debt.sale)):
+            if debt.cancelled:
+                continue
             if kind == "customers" and debt.kind != "creance" or kind == "suppliers" and debt.kind != "dette":
                 continue
             if debt.created_at.date().isoformat() > end or user_id and debt.created_by_id != user_id:

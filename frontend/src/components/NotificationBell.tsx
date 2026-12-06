@@ -3,6 +3,8 @@ import { useNavigate } from "react-router-dom";
 import { Bell, CheckCheck, ClipboardList, Landmark, Package, ShoppingCart, Truck, Undo2, Wallet } from "lucide-react";
 import api, { formatDateTime } from "../api/client";
 import type { Notification } from "../types";
+import { useNetwork } from "../context/NetworkContext";
+import { createBackoffPoll } from "../lib/backoffPoll";
 
 const POLL_MS = 15000;
 
@@ -37,6 +39,8 @@ function stamp(iso: string): string {
 }
 
 export default function NotificationBell() {
+  const { pollingAllowed } = useNetwork();
+  const reading = useRef(false);
   const [items, setItems] = useState<Notification[]>([]);
   const [unread, setUnread] = useState(0);
   const [open, setOpen] = useState(false);
@@ -69,6 +73,8 @@ export default function NotificationBell() {
   }, []);
 
   const refresh = useCallback(async () => {
+    if (!pollingAllowed || reading.current) return;
+    reading.current = true;
     try {
       const [list, count] = await Promise.all([
         api.get<Notification[]>("/notifications", { params: { limit: 20 } }),
@@ -84,17 +90,20 @@ export default function NotificationBell() {
       setUnread(count.data.count);
     } catch {
       /* silently ignore polling errors (offline, session expired) */
+    } finally {
+      reading.current = false;
     }
-  }, [pushNative]);
+  }, [pushNative, pollingAllowed]);
 
   useEffect(() => {
+    if (!pollingAllowed) return;
     if ("Notification" in window && window.Notification.permission === "default") {
       window.Notification.requestPermission();
     }
-    refresh();
-    const id = window.setInterval(refresh, POLL_MS);
-    return () => window.clearInterval(id);
-  }, [refresh]);
+    const reader = createBackoffPoll(refresh, POLL_MS);
+    void reader.refresh();
+    return () => reader.stop();
+  }, [refresh, pollingAllowed]);
 
   useEffect(() => {
     function onClickOutside(e: MouseEvent) {

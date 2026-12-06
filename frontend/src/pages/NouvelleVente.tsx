@@ -42,10 +42,11 @@ import {
   Trash2,
   Truck,
   UserPlus,
-  WifiOff,
   X,
 } from "lucide-react";
-import api, { formatXOF, localApi } from "../api/client";
+import api, { formatXOF, getServerUrl, localApi } from "../api/client";
+import { localReceiptQueue, provisionalReference } from "../lib/receiptQueue";
+import { lookupPosCode } from "../lib/posRequests";
 import PackagingQuantity from "../components/PackagingQuantity";
 import PosProductGrid from "../components/PosProductGrid";
 import SalePrintModal from "../components/SalePrintModal";
@@ -55,7 +56,6 @@ import PosMixedEditor, { type MixedSelection } from "../components/PosMixedEdito
 import { DEFAULT_POS, mergePos, stockLimit, tileVisibility, type PosDisplay } from "../lib/posDisplay";
 import { catalogPrices, catalogUnitPrice, formatQuantity, splitQuantity, withPackaging, resolveTier, type PriceTier, type UnitMode } from "../lib/units";
 import type {
-  CashSessionDetail,
   Category,
   Customer,
   Product,
@@ -65,7 +65,7 @@ import type {
 import Modal from "../components/Modal";
 import { scanCodes } from "../lib/scan";
 import { useScanner } from "../lib/useScanner";
-import { packagingChoices } from "../lib/posPackaging";
+import { dividePackaging, fractionalBasePrice, packagingChoices } from "../lib/posPackaging";
 import { vatBreakdown } from "../lib/vat";
 import {
   fetchCached,
@@ -76,7 +76,10 @@ import {
 import { useAuth } from "../context/AuthContext";
 import { useCompany } from "../context/CompanyContext";
 import { useNetwork } from "../context/NetworkContext";
-import { useSyncVersion } from "../context/SyncContext";
+import { useTill } from "../context/TillContext";
+import { usePosNavigationState } from "../lib/usePosNavigationState";
+import { desktopOffline } from "../lib/desktopOffline";
+import { useCatalogueVersion, useSyncVersion } from "../context/SyncContext";
 
 const PAYMENTS = [
   "Espèces",
@@ -122,6 +125,7 @@ function unitPrice(product: Product, mode: PriceMode): number {
 }
 
 interface CartLine {
+  packaging_divisor?: number;
   sourceProduct?: Product;
   scanned_code?: string | null;
   scanned_label?: string | null;
@@ -138,9 +142,16 @@ interface CartLine {
   discount?: number;
 }
 
+
 /** Price actually charged for a cart line. */
 function linePrice(line: CartLine, _mode: PriceMode): number {
-  return line.price ?? catalogUnitPrice(line.product, line.quantity, line.price_tier || "detail", cartParts(line));
+  if (line.packaging_divisor) return line.price ?? dividePackaging(line.product, line.packaging_divisor, line.price_tier || "detail", line.quantity).unitPrice;
+  const price = line.price ?? catalogUnitPrice(line.product, line.quantity, line.price_tier || "detail", cartParts(line));
+  return Number.isInteger(line.quantity) ? price : Math.round(price * line.quantity) / line.quantity;
+}
+
+function priceWillBeSaved(line: CartLine): boolean {
+  return Number.isInteger(line.quantity) && !line.packaging_divisor && line.price !== undefined && Number.isFinite(line.price);
 }
 
 function cartParts(line: CartLine) {
@@ -220,38 +231,43 @@ export default function NouvelleVente() {
   const canGift = can("ventes_cadeau");
   const canQuote = can("proformas");
   const { company, printing } = useCompany();
-  const allowNegativeStock = company?.allow_negative_stock_sale === true;
   const { online } = useNetwork();
-  const version = useSyncVersion();
+  const allowNegativeStock = !online || company?.allow_negative_stock_sale === true;
+  const version = useCatalogueVersion();
+  const sharedVersion = useSyncVersion();
   const navigate = useNavigate();
 
-  const [products, setProducts] = useState<Product[]>([]);
-  const [categories, setCategories] = useState<Category[]>([]);
-  const [bestSellerIds, setBestSellerIds] = useState<number[]>([]);
+  const navigationScope = JSON.stringify([getServerUrl(), user?.id, localStorage.getItem("ri_token")]);
+  const [products, setProducts] = usePosNavigationState<Product[]>(navigationScope, `products-${can("produits") || can("inventaire")}`, []);
+  const [categories, setCategories] = usePosNavigationState<Category[]>(navigationScope, "categories", []);
+  const [bestSellerIds, setBestSellerIds] = usePosNavigationState<number[]>(navigationScope, "best-sellers", []);
   const [activeCategory, setActiveCategory] = useState<number | "top" | "all">(
     "top"
   );
-  const [priceMode, setPriceMode] = useState<PriceMode>("detail");
+  const [priceMode, setPriceMode] = usePosNavigationState<PriceMode>(navigationScope, "price-mode", "detail");
   const [customers, setCustomers] = useState<Customer[]>([]);
-  const [session, setSession] = useState<CashSessionDetail | null>(null);
-  const [tillLoaded, setTillLoaded] = useState(false);
-  const [dayClosed, setDayClosed] = useState(false);
+  const { session, dayClosed, loading: tillLoading, readError: tillReadError, refresh: loadSession } = useTill();
+  const tillLoaded = !tillLoading;
+  const sessionUnverified = tillLoading || Boolean(tillReadError);
 
   const [query, setQuery] = useState("");
-  const [cart, setCart] = useState<CartLine[]>([]);
-  const [customerQuery, setCustomerQuery] = useState("");
-  const [customer, setCustomer] = useState<Customer | null>(null);
-  const [payment, setPayment] = useState(PAYMENTS[0]);
+  const [cart, setCart] = usePosNavigationState<CartLine[]>(navigationScope, "cart", []);
+  const checkoutId = useRef("");
+  const checkoutScope = JSON.stringify([getServerUrl(), user?.id]);
+  const searching = useRef(false);
+  const [customerQuery, setCustomerQuery] = usePosNavigationState(navigationScope, "customer-query", "");
+  const [customer, setCustomer] = usePosNavigationState<Customer | null>(navigationScope, "customer", null);
+  const [payment, setPayment] = usePosNavigationState(navigationScope, "payment", PAYMENTS[0]);
   /** Per-method amounts when « Mixte » is selected. */
-  const [legs, setLegs] = useState<Record<string, number>>({});
+  const [legs, setLegs] = usePosNavigationState<Record<string, number>>(navigationScope, "payments", {});
   const [parked, setParked] = useState<ParkedCart[]>(readParked());
-  const [note, setNote] = useState("");
-  const [discount, setDiscount] = useState(0);
+  const [note, setNote] = usePosNavigationState(navigationScope, "note", "");
+  const [discount, setDiscount] = usePosNavigationState(navigationScope, "discount", 0);
   /** Discount input mode: percent of the subtotal (default) or fixed FCFA. */
-  const [discountPercent, setDiscountPercent] = useState(true);
+  const [discountPercent, setDiscountPercent] = usePosNavigationState(navigationScope, "discount-percent", true);
   /** Gift sale: items offerted, excluded from revenue. */
-  const [gift, setGift] = useState(false);
-  const [paidAmount, setPaidAmount] = useState(0);
+  const [gift, setGift] = usePosNavigationState(navigationScope, "gift", false);
+  const [paidAmount, setPaidAmount] = usePosNavigationState(navigationScope, "paid", 0);
   const [error, setError] = useState("");
   const [flash, setFlash] = useState("");
   const [automaticTickets, setAutomaticTickets] = useState<Sale[]>([]);
@@ -283,7 +299,9 @@ export default function NouvelleVente() {
   }, []);
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [supplierFilter, setSupplierFilter] = useState<number | "all">("all");
-  const [posDisplay, setPosDisplay] = useState<PosDisplay>(DEFAULT_POS);
+  const [posDisplay, setPosDisplay] = usePosNavigationState<PosDisplay>(navigationScope, "display", DEFAULT_POS);
+  const stockRight = can("produits") || can("inventaire");
+  const loadedImages = useRef<boolean | undefined>(undefined);
   const [cartCollapsed, setCartCollapsed] = useState(false);
   const [validMenu, setValidMenu] = useState(false);
   const discountRef = useRef<HTMLInputElement>(null);
@@ -305,8 +323,8 @@ export default function NouvelleVente() {
     const display = await fetchCached<PosDisplay>("/settings/pos-display", "pos-display");
     const config = mergePos(display.data);
     setPosDisplay(config);
-    const stockRight = can("produits") || can("inventaire");
     const images = tileVisibility(config, stockRight).image;
+    loadedImages.current = images;
     const { data } = await fetchCached<Product[]>(`/products/pos?images=${images}`, `pos-products-${user?.id}-${stockRight}-${images}`);
     setProducts(data.filter((product) => product.active !== false));
     const cats = await fetchCached<Category[]>("/categories", "categories");
@@ -323,28 +341,25 @@ export default function NouvelleVente() {
     } catch {
       /* offline: fall back to every article */
     }
-  }, [can, user?.id]);
+  }, [stockRight, user?.id]);
 
-
-  const loadSession = useCallback(async () => {
-    try {
-      const [current, today] = await Promise.all([
-        api.get<CashSessionDetail | null>("/cash-sessions/current"),
-        api.get<CashSessionDetail | null>("/cash-sessions/today"),
-      ]);
-      setSession(current.data);
-      setDayClosed(Boolean(today.data?.closed_at));
-    } catch {
-      /* offline: keep selling with the last known state */
-    } finally {
-      setTillLoaded(true);
-    }
-  }, []);
 
   useEffect(() => {
-    loadProducts().catch(() => setProducts([]));
-    loadSession();
-  }, [loadProducts, loadSession, version]);
+    loadProducts().catch(() => undefined);
+  }, [loadProducts, version]);
+
+  useEffect(() => {
+    let alive = true;
+    void fetchCached<PosDisplay>("/settings/pos-display", "pos-display").then(({ data }) => {
+      if (!alive) return;
+      const config = mergePos(data);
+      setPosDisplay(config);
+      if (loadedImages.current !== undefined && loadedImages.current !== tileVisibility(config, stockRight).image) {
+        void loadProducts().catch(() => undefined);
+      }
+    }).catch(() => undefined);
+    return () => { alive = false; };
+  }, [sharedVersion, stockRight, loadProducts]);
 
   // Customers are looked up on demand: the till never lists the whole file.
   useEffect(() => {
@@ -435,21 +450,27 @@ export default function NouvelleVente() {
   const lastIndex = cart.findIndex((line) => line.product.id === lastAdded.current?.id && line.packaging_id === lastAdded.current?.packaging_id && line.scanned_code === lastAdded.current?.code && (line.price_tier || "detail") === lastAdded.current?.tier);
   const activeLineIndex = selectedLine != null && selectedLine < cart.length ? selectedLine : lastIndex >= 0 ? lastIndex : cart.length - 1;
   const [mixedTarget, setMixedTarget] = useState<{ line: CartLine; product: Product } | null>(null);
+  const [divideTarget, setDivideTarget] = useState<number | null>(null);
+  const [divisor, setDivisor] = useState("2");
+  const [divideBase, setDivideBase] = useState(false);
+  const [baseAmount, setBaseAmount] = useState("0.5");
   const addToCart = useCallback((original: Product, packaging_id?: number) => {
     if (original.active === false) { setError("Cet article est désactivé."); return; }
     const product = withPackaging(original, packaging_id);
-    const increment = packaging_id ? product.units_per_packaging || 1 : 1;
     setError("");
     lastAdded.current = { id: product.id, packaging_id, code: original.scanned_code, tier: priceMode };
     setSelectedLine(null);
     setCart((prev) => {
-      const existing = prev.find((l) => l.product.id === product.id && l.scanned_code === original.scanned_code && l.packaging_id === packaging_id && (l.price_tier || "detail") === priceMode && (packaging_id ? l.unitMode === "packaging" : (!l.unitMode || l.unitMode === "base")));
+      const available = stockLimit(product, allowNegativeStock) - prev.filter((l) => l.product.id === product.id).reduce((sum, l) => sum + l.quantity, 0);
+      const increment = packaging_id ? product.units_per_packaging || 1 : Math.min(1, available);
+      if (increment <= 0) return prev;
+      const existing = prev.find((l) => !l.packaging_divisor && l.product.id === product.id && l.scanned_code === original.scanned_code && l.packaging_id === packaging_id && (l.price_tier || "detail") === priceMode && (packaging_id ? l.unitMode === "packaging" : (!l.unitMode || l.unitMode === "base")));
       if (prev.filter((l) => l.product.id === product.id).reduce((sum, l) => sum + l.quantity, 0) + increment > stockLimit(product, allowNegativeStock)) return prev;
       if (!existing) return [...prev, { product, sourceProduct: original, scanned_code: original.scanned_code, scanned_label: original.scanned_label, packaging_id, quantity: increment, price_tier: priceMode, unitMode: packaging_id ? "packaging" : "base" }];
       return prev.map((l) =>
         l === existing ? (() => {
           const packs = l.unitMode === "packaging" ? 1 : 0;
-          const pieces = packs ? 0 : 1;
+          const pieces = packs ? 0 : increment;
           const quantity = l.quantity + packs * (product.units_per_packaging || 1) + pieces;
           const parts = cartParts(l);
           return quantity > stockLimit(product, allowNegativeStock) ? l : { ...l, quantity, packagingQuantity: parts.packaging_quantity + packs, pieceQuantity: parts.piece_quantity + pieces };
@@ -459,17 +480,21 @@ export default function NouvelleVente() {
   }, [priceMode, allowNegativeStock]);
 
   useScanner(async (codes) => {
+    if (saving) return;
     if (!readPosteSettings().scanner_auto_add) { setQuery(codes[0]); return; }
     setQuery("");
     for (const code of codes) {
       const cached = products.find((p) => scanCodes(p).includes(code.toLowerCase()));
       let target: Product;
-      if (cached) {
+      try {
+        target = await lookupPosCode(code);
+        setProducts((rows) => rows.map((p) => p.id === target.id ? { ...target, scanned_code: undefined, scanned_label: undefined, packaging_id: undefined } : p));
+      } catch (error) {
+        if (axios.isAxiosError(error) && error.response?.status === 404) continue;
+        if (desktopOffline.writesEnabled === false) throw new Error("Lecture momentanément indisponible.");
+        if (!cached || !axios.isAxiosError(error) || error.response) throw error;
         const alias = cached.barcodes?.find((b) => b.active && b.code.toLowerCase() === code.toLowerCase());
         target = { ...cached, scanned_code: code, scanned_label: alias?.label };
-      } else {
-        try { target = (await api.get<Product>(`/products/by-code/${encodeURIComponent(code)}`)).data; }
-        catch (error) { if (axios.isAxiosError(error) && error.response?.status === 404) continue; throw error; }
       }
       const packaging = target.packagings?.find((p) => p.active && p.barcode?.toLowerCase() === code.toLowerCase());
       if (stockLimit(target, allowNegativeStock) <= 0) throw new Error(`${target.name} est en rupture de stock`);
@@ -480,7 +505,7 @@ export default function NouvelleVente() {
       return;
     }
     throw new Error(`Aucun article pour « ${codes[0]} »`);
-  }, (error) => setError(error instanceof Error ? error.message : "Lecture impossible, vérifiez la connexion"));
+  }, (error) => setError(error instanceof Error ? error.message : "Lecture momentanément indisponible."), !saving);
 
   /**
    * Enter moves the cashier forward: each field hands the focus to the next
@@ -498,26 +523,44 @@ export default function NouvelleVente() {
   }
 
   /** Enter validates the search: exact code first (scanner), else best match. */
-  function submitSearch() {
+  async function submitSearch() {
+    if (searching.current || saving) return;
     const q = scanValue(query).toLowerCase();
     if (!q) return;
-    const exact = products.find(
-      (p) => scanCodes(p).includes(q) || p.name.toLowerCase() === q
-    );
-    const target = exact ?? filtered[0];
-    if (!target) {
-      setError(`Aucun article pour « ${query.trim()} »`);
-      return;
-    }
-    if (stockLimit(target, allowNegativeStock) <= 0) {
-      setError(`${target.name} est en rupture de stock`);
-      return;
-    }
-    const packaging = target.packagings?.find((p) => p.active && p.barcode?.trim().toLowerCase() === q);
-    addToCart(target, packaging?.id);
-    setFlash(`${target.name} ajouté`);
-    window.setTimeout(() => setFlash(""), 1500);
-    setQuery("");
+    searching.current = true;
+    try {
+      const exact = products.find(
+        (p) => scanCodes(p).includes(q) || p.name.toLowerCase() === q
+      );
+      let target = exact ?? filtered[0];
+      try {
+        target = await lookupPosCode(q);
+        setProducts((rows) => rows.map((p) => p.id === target.id ? { ...target, scanned_code: undefined, scanned_label: undefined, packaging_id: undefined } : p));
+      } catch (error) {
+        if (desktopOffline.writesEnabled === false && (desktopOffline.available() || desktopOffline.local()) && (!axios.isAxiosError(error) || !error.response)) {
+          setError("Lecture momentanément indisponible."); return;
+        }
+        if (!axios.isAxiosError(error) || (error.response && error.response.status !== 404)) {
+          setError("Lecture impossible, vérifiez la connexion"); return;
+        }
+        if (error.response?.status === 404 && exact && scanCodes(exact).includes(q)) {
+          setError("Ce code a été remplacé ou retiré. Rechargez le catalogue."); return;
+        }
+      }
+      if (!target) {
+        setError(`Aucun article pour « ${query.trim()} »`);
+        return;
+      }
+      if (stockLimit(target, allowNegativeStock) <= 0) {
+        setError(`${target.name} est en rupture de stock`);
+        return;
+      }
+      const packaging = target.packagings?.find((p) => p.active && p.barcode?.trim().toLowerCase() === q);
+      addToCart(target, packaging?.id);
+      setFlash(`${target.name} ajouté`);
+      window.setTimeout(() => setFlash(""), 1500);
+      setQuery("");
+    } finally { searching.current = false; }
   }
 
   function setLinePrice(lineIndex: number, value: string) {
@@ -559,7 +602,10 @@ export default function NouvelleVente() {
       prev.flatMap((l, index) => {
         if (index !== lineIndex) return [l];
         const others = prev.filter((other) => other !== l && other.product.id === l.product.id).reduce((sum, other) => sum + other.quantity, 0);
-        const capped = Math.min(Math.max(Math.floor(quantity), 0), stockLimit(l.product, allowNegativeStock) - others);
+        const step = l.packaging_divisor ? (l.product.units_per_packaging || 1) / l.packaging_divisor : 1;
+        if (!Number.isFinite(quantity)) return [l];
+        const maximum = Math.min(Math.max(quantity, 0), stockLimit(l.product, allowNegativeStock) - others);
+        const capped = l.packaging_divisor ? Math.floor(maximum / step) * step : Math.round(maximum * 1e6) / 1e6;
         return capped === 0 ? [] : [{ ...l, quantity: capped, packagingQuantity: undefined, pieceQuantity: undefined }];
       })
     );
@@ -573,7 +619,7 @@ export default function NouvelleVente() {
     const others = cart.filter((l) => l !== line && l.product.id === line.product.id).reduce((sum, l) => sum + l.quantity, 0);
     if (quantity + others > stockLimit(line.product, allowNegativeStock)) { setError("Stock insuffisant pour un conditionnement complet"); return; }
     const product = unitMode === "base" ? products.find((p) => p.id === line.product.id) || line.sourceProduct || line.product : line.product;
-    setCart((prev) => prev.map((l, index) => index === lineIndex ? { ...l, product, packaging_id: unitMode === "base" ? undefined : l.packaging_id, unitMode, quantity, price: undefined, packagingQuantity: undefined, pieceQuantity: undefined } : l));
+    setCart((prev) => prev.map((l, index) => index === lineIndex ? { ...l, packaging_divisor: undefined, product, packaging_id: unitMode === "base" ? undefined : l.packaging_id, unitMode, quantity, price: undefined, packagingQuantity: undefined, pieceQuantity: undefined } : l));
   }
 
   function setPackaging(lineIndex: number, packaging_id?: number) {
@@ -584,7 +630,7 @@ export default function NouvelleVente() {
     const quantity = product.packaging_unit ? product.units_per_packaging || 1 : 1;
     const others = cart.filter((l, i) => i !== lineIndex && l.product.id === product.id).reduce((sum, l) => sum + l.quantity, 0);
     if (quantity + others > stockLimit(product, allowNegativeStock)) { setError("Stock insuffisant pour ce conditionnement"); return; }
-    setCart((prev) => prev.map((l, i) => i === lineIndex ? { ...l, product, packaging_id, quantity, unitMode: product.packaging_unit ? "packaging" : "base", packagingQuantity: undefined, pieceQuantity: undefined, price: undefined } : l));
+    setCart((prev) => prev.map((l, i) => i === lineIndex ? { ...l, packaging_divisor: undefined, product, packaging_id, quantity, unitMode: product.packaging_unit ? "packaging" : "base", packagingQuantity: undefined, pieceQuantity: undefined, price: undefined } : l));
   }
 
   function applyMixed(selection: MixedSelection) {
@@ -599,10 +645,10 @@ export default function NouvelleVente() {
     let discount = line.discount || 0;
     if (selection.packs) {
       const packDiscount = Math.min(discount, selection.packPrice * selection.packs);
-      replacements.push({ ...line, product: selection.product, packaging_id: selection.packaging_id, price_tier: selection.tier, unitMode: "packaging", quantity: selection.packs * (selection.product.units_per_packaging || 1), packagingQuantity: selection.packs, pieceQuantity: 0, price: undefined, discount: packDiscount });
+      replacements.push({ ...line, packaging_divisor: undefined, product: selection.product, packaging_id: selection.packaging_id, price_tier: selection.tier, unitMode: "packaging", quantity: selection.packs * (selection.product.units_per_packaging || 1), packagingQuantity: selection.packs, pieceQuantity: 0, price: undefined, discount: packDiscount });
       discount -= packDiscount;
     }
-    if (selection.pieces) replacements.push({ ...line, product, packaging_id: undefined, price_tier: selection.tier, unitMode: "base", quantity: selection.pieces, packagingQuantity: undefined, pieceQuantity: undefined, price: undefined, discount: Math.min(discount, selection.piecePrice * selection.pieces) });
+    if (selection.pieces) replacements.push({ ...line, packaging_divisor: undefined, product, packaging_id: undefined, price_tier: selection.tier, unitMode: "base", quantity: selection.pieces, packagingQuantity: undefined, pieceQuantity: undefined, price: undefined, discount: Math.min(discount, selection.piecePrice * selection.pieces) });
     setCart((prev) => prev.flatMap((item) => item === line ? replacements : [item]));
     setSelectedLine(index);
     setMixedTarget(null);
@@ -700,10 +746,11 @@ export default function NouvelleVente() {
     if (!printing.receipt.auto_print || !printing.receipt.printer_name?.trim()) openDrawer();
   }
 
+
   async function checkout() {
     // A double Enter (or a scanner that sends two returns) must never open
     // two sales: while one encaissement is running, the next press is ignored.
-    if (saving) return;
+    if (saving || !session) return;
     if (cart.length === 0) {
       setError("Le panier est vide.");
       return;
@@ -720,8 +767,10 @@ export default function NouvelleVente() {
     }
     setSaving(true);
     setError("");
+    checkoutId.current ||= newClientId();
     const payload: SalePayload = {
-      client_id: newClientId(),
+      client_id: checkoutId.current,
+      cash_session_id: session?.id,
       customer_id: customer?.id ?? null,
       payment_method: gift ? "Cadeau" : payment,
       status: "Payée",
@@ -734,10 +783,12 @@ export default function NouvelleVente() {
         scanned_code: l.scanned_code,
         product_id: l.product.id,
         packaging_id: l.packaging_id,
+        packaging_divisor: l.packaging_divisor,
         price_tier: l.price_tier || "detail",
         quantity: l.quantity,
         ...(l.product.packaging_unit ? { ...cartParts(l), expected_units_per_packaging: l.product.units_per_packaging || 1 } : {}),
         unit_price: linePrice(l, priceMode),
+        price_edited: priceWillBeSaved(l),
         discount: l.discount ?? 0,
       })),
       payments:
@@ -747,8 +798,28 @@ export default function NouvelleVente() {
               .map(([method, amount]) => ({ method, amount }))
           : undefined,
     };
+    if (desktopOffline.writesEnabled === false) {
+      try {
+        const snapshot = offlineSale(provisionalReference(payload.client_id), cart, customer, gift ? "Cadeau" : payment, note, user?.name ?? "", priceMode, discount, gift ? 0 : paidAmount, payload.payments, gift);
+        snapshot.created_by = user ?? snapshot.created_by;
+        snapshot.receipt_footer = company?.receipt_footer ?? "";
+        await localReceiptQueue(checkoutScope).enqueue({ payload, sale: snapshot, company, config: printing.receipt, kick: receiptKick() });
+        resetCart();
+        searchRef.current?.focus();
+      } catch (error) {
+        console.error("Ticket non persisté : panier conservé", error);
+      } finally {
+        setSaving(false);
+      }
+      return;
+    }
+    const credit = !gift && (payload.payment_method.toLowerCase().includes("crédit") || payload.payments?.some(leg => leg.method.toLowerCase().includes("crédit")));
+    const journal = desktopOffline.available() ? desktopOffline.state() : null;
+    const mappedCredit = credit && journal?.online && !journal.locked && !journal.checking && journal.server_reachable !== false && journal.online_till && (payload.cash_session_id === journal.online_till.local_id || payload.cash_session_id === journal.online_till.server_id) ? journal.online_till : null;
+    if (mappedCredit) payload.cash_session_id = mappedCredit.server_id;
     try {
-      const res = await api.post<Sale>("/sales", payload);
+      if (journal && ((journal.journal_session && !mappedCredit) || !journal.online || (!journal.locked && journal.server_reachable === false))) throw new Error("Journal provisoire");
+      const res = await api.post<Sale>("/sales", payload, { timeout: desktopOffline.available() && !credit ? 800 : 15000 });
       finishSale(res.data);
       resetCart();
       void Promise.allSettled([loadProducts(), loadSession()]);
@@ -761,6 +832,12 @@ export default function NouvelleVente() {
             : "Erreur lors de l'encaissement"
         );
         setSaving(false);
+        return;
+      }
+      if (credit) {
+        setError(journal?.journal_session && !mappedCredit
+          ? "Vente à crédit non confirmée : reconnectez-vous et synchronisez cette caisse avec le serveur. Le panier est conservé."
+          : "Vente à crédit non confirmée : validation du plafond par le serveur nécessaire. Conservez le panier et réessayez après reconnexion.");
         return;
       }
       // No answer from the server: keep the ticket locally and print it.
@@ -777,15 +854,27 @@ export default function NouvelleVente() {
         payload.payments,
         gift
       );
-      queueSale({ payload, snapshot });
-      finishSale(snapshot);
-      resetCart();
+      try {
+        if (desktopOffline.available()) {
+          const receipt = await desktopOffline.sale(payload, snapshot);
+          finishSale(receipt);
+        } else {
+          if (desktopOffline.local()) throw new Error("Journal durable indisponible : vente non validée. Conservez le panier.");
+          queueSale({ payload, snapshot });
+          finishSale(snapshot);
+        }
+        resetCart();
+        void Promise.allSettled([loadProducts(), loadSession()]);
+      } catch (localError) {
+        setError(localError instanceof Error ? localError.message : "Écriture locale impossible : vente non validée");
+      }
     } finally {
       setSaving(false);
     }
   }
 
   function resetCart() {
+    checkoutId.current = "";
     setCart([]);
     setNote("");
     setDiscount(0);
@@ -804,6 +893,7 @@ export default function NouvelleVente() {
    * touched — the cart is kept on this till until the cashier resumes it.
    */
   function parkCart() {
+    if (saving) return;
     if (cart.length === 0) return;
     const entry: ParkedCart = {
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -828,6 +918,7 @@ export default function NouvelleVente() {
 
   /** Brings a parked ticket back into the cart and frees its slot. */
   function resumeCart(id: string) {
+    if (saving) return;
     const entry = readParked().find((p) => p.id === id);
     if (!entry) return;
     // Drop lines whose product vanished or no longer has enough stock.
@@ -836,7 +927,7 @@ export default function NouvelleVente() {
       if (!fresh || fresh.active === false) return false;
       if (l.packaging_id != null && !fresh.packagings?.some((p) => p.id === l.packaging_id && p.active)) return false;
       const selected = withPackaging(fresh, l.packaging_id);
-      if (cartParts(l).packaging_quantity && l.product.units_per_packaging !== selected.units_per_packaging) return false;
+      if ((cartParts(l).packaging_quantity || l.packaging_divisor) && l.product.units_per_packaging !== selected.units_per_packaging) return false;
       l.product = selected;
       l.sourceProduct = fresh;
       return l.quantity <= stockLimit(fresh, allowNegativeStock);
@@ -1023,7 +1114,7 @@ export default function NouvelleVente() {
     },
   ];
 
-  if (tillLoaded && !session) {
+  if (tillLoaded && !session && !sessionUnverified) {
     return (
       <div className="flex h-full items-center justify-center p-8">
         <div className="card max-w-md space-y-3 p-8 text-center">
@@ -1054,11 +1145,6 @@ export default function NouvelleVente() {
             Caisse ouverte{session.expected_cash != null ? ` · ${formatXOF(session.expected_cash)}` : ""}
           </span>
         )}
-        {!online && (
-          <span className="flex items-center gap-1.5 rounded-full bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-700">
-            <WifiOff size={13} /> Mode local
-          </span>
-        )}
         <div className="ml-auto flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-1 py-0.5">
           <button
             className="rounded-lg px-2 py-0.5 text-sm font-bold text-slate-600 hover:bg-slate-100"
@@ -1083,6 +1169,7 @@ export default function NouvelleVente() {
         </Link>
       </div>
 
+      <fieldset disabled={saving} className="contents">
       {/* Barre d'actions rapides */}
       <div className="flex gap-2 overflow-x-auto border-b border-slate-200 bg-white px-4 py-1.5">
         {quickActions.map((action) => (
@@ -1276,6 +1363,7 @@ export default function NouvelleVente() {
                             {formatXOF(linePrice(l, priceMode) * (l.unitMode === "packaging" ? l.product.units_per_packaging || 1 : 1))}
                           </span>
                         )}
+                        {canChangePrice && priceWillBeSaved(l) && <p className="mt-1 text-[10px] text-blue-700">Prix enregistré à la validation</p>}
                       </td>
                       <td className="px-1 py-1 text-right">
                         {canChangePrice ? <input
@@ -1296,7 +1384,7 @@ export default function NouvelleVente() {
                           <button
                             className="rounded-lg bg-slate-100 p-1 text-slate-600 hover:bg-slate-200"
                             onClick={() =>
-                              setQuantity(index, l.quantity - 1)
+                              setQuantity(index, l.quantity - (l.packaging_divisor ? (l.product.units_per_packaging || 1) / l.packaging_divisor : 1))
                             }
                             title="Diminuer la quantité"
                             aria-label={`Diminuer la quantité de ${l.product.name}`}
@@ -1318,7 +1406,7 @@ export default function NouvelleVente() {
                           <button
                             className="rounded-lg bg-slate-100 p-1 text-slate-600 hover:bg-slate-200"
                             onClick={() =>
-                              setQuantity(index, l.quantity + 1)
+                              setQuantity(index, l.quantity + (l.packaging_divisor ? (l.product.units_per_packaging || 1) / l.packaging_divisor : 1))
                             }
                             title="Augmenter la quantité"
                             aria-label={`Augmenter la quantité de ${l.product.name}`}
@@ -1584,7 +1672,7 @@ export default function NouvelleVente() {
               ref={validateRef}
               className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-emerald-600 py-2 text-sm font-bold text-white transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
               onClick={checkout}
-              disabled={saving || cart.length === 0}
+              disabled={saving || !session || cart.length === 0}
               title="Valider la vente (Entrée)"
             >
               <ReceiptText size={18} />
@@ -1818,6 +1906,9 @@ export default function NouvelleVente() {
                   setSelectedLine(index);
                 }}>{choice.label}</button>)}
                 {packagingChoices(original).length > 1 && <button className="btn-ghost" onClick={() => { setError(""); setMixedTarget({ line, product: original }); }}>MIXTE</button>}
+                {line.product.packaging_unit && <button className="btn-secondary" onClick={() => { setError(""); setDivideBase(false); setDivisor("2"); setDivideTarget(index); }}>Diviser</button>}
+                <button className="btn-secondary" onClick={() => { setError(""); setDivideBase(true); setBaseAmount("0.5"); setDivideTarget(index); }}>Fraction d’unité</button>
+                {line.packaging_divisor && <span className="text-xs">Part de {line.product.packaging_unit} : 1/{line.packaging_divisor} · prix ponctuel, non enregistré dans la fiche</span>}
               </div>;
             })()}
             <div className="border-t border-slate-100 pt-2">
@@ -1887,6 +1978,26 @@ export default function NouvelleVente() {
         </button>
       </div>
 
+      {divideTarget !== null && cart[divideTarget] && (() => {
+        const line = cart[divideTarget];
+        let preview: ReturnType<typeof dividePackaging> | undefined;
+        let reason = "";
+        const baseProduct = products.find((p) => p.id === line.product.id) || line.sourceProduct || line.product;
+        try { preview = divideBase ? fractionalBasePrice(baseProduct, Number(baseAmount.replace(",", ".")), line.price_tier || "detail") : dividePackaging(line.product, Number(divisor), line.price_tier || "detail"); }
+        catch (e) { reason = e instanceof Error ? e.message : "Division impossible"; }
+        return <Modal open onClose={() => setDivideTarget(null)} title={divideBase ? `Fraction de ${baseProduct.base_unit || "l’unité"}` : `Diviser ${line.product.packaging_unit}`} footer={<button className="btn-primary" disabled={!preview} onClick={() => {
+          if (!preview) return;
+          const others = cart.filter((_, i) => i !== divideTarget).filter((l) => l.product.id === line.product.id).reduce((sum, l) => sum + l.quantity, 0);
+          if (others + preview.quantity > stockLimit(line.product, allowNegativeStock)) { setError("Stock insuffisant pour cette part"); return; }
+          setCart((rows) => rows.map((l, i) => i === divideTarget ? { ...l, packaging_divisor: divideBase ? undefined : Number(divisor), product: divideBase ? baseProduct : l.product, packaging_id: divideBase ? undefined : l.packaging_id, quantity: preview.quantity, unitMode: "base", packagingQuantity: 0, pieceQuantity: preview.quantity, price: undefined } : l));
+          setDivideTarget(null);
+        }}>Appliquer au panier</button>}>
+          {divideBase ? <><div className="flex gap-2"><button className="btn-secondary" onClick={() => setBaseAmount("0.5")}>1/2</button><button className="btn-secondary" onClick={() => setBaseAmount("0.25")}>1/4</button></div><label className="label">Quantité en {baseProduct.base_unit || "unité"}<input className="input" inputMode="decimal" value={baseAmount} onChange={(e) => setBaseAmount(e.target.value)} /></label></> : <label className="label">Nombre de parts<input className="input" type="number" min="2" step="1" value={divisor} onChange={(e) => setDivisor(e.target.value)} /></label>}
+          <p>{line.product.units_per_packaging} unités · {formatXOF(catalogPrices(line.product, line.price_tier, preview?.quantity).carton)} le conditionnement</p>
+          {preview ? <p>{preview.quantity} unités par part · {formatXOF(preview.total)}. Le prix peut être ajusté dans la ligne avec le droit habituel de modification des prix.</p> : <p role="alert">{reason}</p>}
+          <p className="text-xs">FCFA arrondis à l'unité par part. La fiche et les prix du conditionnement restent inchangés. Utilisez « Fraction d’unité » pour vendre une demi-unité, un quart ou une quantité décimale.</p>
+        </Modal>;
+      })()}
       {/* New customer */}
       <Modal
         open={newCustomer}
@@ -1946,6 +2057,7 @@ export default function NouvelleVente() {
       </Modal>
 
       {mixedTarget && <PosMixedEditor product={mixedTarget.product} tier={mixedTarget.line.price_tier || "detail"} packagingId={mixedTarget.line.packaging_id} quantity={mixedTarget.line.quantity} discount={mixedTarget.line.discount || 0} error={error} onClose={() => setMixedTarget(null)} onConfirm={applyMixed} />}
+      </fieldset>
       <div className="fixed right-3 top-16 z-40 max-h-[40vh] w-[min(36rem,calc(100vw-1.5rem))] overflow-y-auto">{automaticTickets.map((sale) => <AutomaticReceipt key={sale.id} sale={sale} company={company} config={printing.receipt} kick={receiptKick()} onPrinted={(opened) => { if (!opened) openDrawer(); }} onDone={() => setAutomaticTickets((tickets) => tickets.filter((ticket) => ticket.id !== sale.id))} />)}</div>
       {lastSale && <SalePrintModal key={lastSale.reference} sale={lastSale} company={company} config={printing.receipt.printer_name?.trim() ? printing.receipt : { ...printing.receipt, auto_print: false }} kick={receiptKick()} onPrinted={(opened) => { if (!opened) openDrawer(); }} onClose={() => { setLastSale(null); searchRef.current?.focus(); }} />}
     </div>

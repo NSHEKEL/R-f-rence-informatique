@@ -5,6 +5,7 @@ import { Landmark, Plus, CheckCircle2, XCircle, Ban, Link2 } from "lucide-react"
 import api, { formatXOF } from "../api/client";
 import Modal from "../components/Modal";
 import { useAuth } from "../context/AuthContext";
+import TreasuryOperations from "../components/TreasuryOperations";
 
 interface BankAccount {
   id: number;
@@ -164,6 +165,7 @@ export default function Banque() {
 
   return (
     <div className="mx-auto max-w-6xl space-y-5">
+      <TreasuryOperations actions={["withdrawal_create"]} onApplied={load} />
       <div className="flex flex-wrap items-center gap-3">
         <h1 className="text-xl font-bold text-slate-900">
           Versements bancaires

@@ -29,13 +29,20 @@ KIND_PERMISSION = {
     "expense_delete": "depenses_gerer",
     "deposit_create": "versements_gerer",
     "payslip_create": "paie_gerer",
+    "cash_movement_create": "caisse_operations",
+    "withdrawal_create": "versements_gerer",
+    "transfer_create": "caisse_operations",
+    "advance_create": "paie_payer",
 }
 
 
 def _apply(db: Session, kind: str, payload: dict, user: User) -> str:
     """Run one operation; returns a detail message or raises HTTPException."""
-    from .routers.accounting import create_expense, delete_expense
-    from .routers.bank import create_deposit
+    from .routers.accounting import _new_expense, delete_expense
+    from .routers.bank import new_deposit
+    from .routers.cash import new_movement
+    from .routers.treasury import AdvanceInput, TransferInput, WithdrawalInput, new_advance, new_transfer, new_withdrawal
+    from .schemas import CashMovementCreate
     from .routers.payroll import create_payslip
     from .routers.returns import create_return
 
@@ -43,17 +50,27 @@ def _apply(db: Session, kind: str, payload: dict, user: User) -> str:
         result = create_return(ReturnCreate(**payload), db, user)
         return f"Avoir {result.reference} enregistré"
     if kind == "expense_create":
-        result = create_expense(ExpenseCreate(**payload), db, user)
+        result = _new_expense(db, ExpenseCreate(**payload), user)
+        db.flush()
         return f"Dépense #{result.id} enregistrée"
     if kind == "expense_delete":
         delete_expense(int(payload.get("expense_id") or 0), db, user)
         return "Dépense supprimée"
     if kind == "deposit_create":
-        result = create_deposit(BankDepositIn(**payload), db, user)
+        result = new_deposit(db, BankDepositIn(**payload), user)
         return f"Versement #{result.id} enregistré"
     if kind == "payslip_create":
         result = create_payslip(PayslipCreate(**payload), db, user)
         return f"Bulletin {result.reference} enregistré"
+    if kind == "cash_movement_create":
+        result = new_movement(db, CashMovementCreate(**payload), user, "Mobile")
+        return f"Mouvement #{result.id} enregistré"
+    handlers = {"withdrawal_create": (WithdrawalInput, new_withdrawal),
+                "transfer_create": (TransferInput, new_transfer), "advance_create": (AdvanceInput, new_advance)}
+    if kind in handlers:
+        schema, handler = handlers[kind]
+        result = handler(db, schema(**payload), user)
+        return f"Opération #{result.id} enregistrée"
     raise HTTPException(status_code=400, detail="Opération inconnue")
 
 
@@ -105,9 +122,17 @@ def process_pending(db: Session) -> int:
                     raise HTTPException(400, "Opération inconnue")
                 if user is None or not user.is_active:
                     raise HTTPException(403, "Utilisateur introuvable ou inactif")
-                if not has_permission(db, user, KIND_PERMISSION[kind]):
+                permitted = has_permission(db, user, KIND_PERMISSION[kind])
+                if kind == "cash_movement_create" and (op.get("payload") or {}).get("type") == "in":
+                    permitted = permitted or has_permission(db, user, "recette_enregistrer")
+                if not permitted:
                     raise HTTPException(403, "Droit insuffisant")
-                detail = _apply(db, kind, op.get("payload") or {}, user)
+                if kind in {"deposit_create", "expense_create", "expense_delete"} and not has_permission(db, user, "tresorerie_consulter"):
+                    raise HTTPException(403, "Droit insuffisant : trésorerie")
+                payload = dict(op.get("payload") or {})
+                if kind in {"cash_movement_create", "withdrawal_create", "transfer_create", "advance_create"}:
+                    payload["client_id"] = remote_id
+                detail = _apply(db, kind, payload, user)
                 if remote_id:
                     db.add(MobileOpApplied(remote_id=remote_id))
                 db.commit()

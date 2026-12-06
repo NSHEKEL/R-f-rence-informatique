@@ -1,0 +1,99 @@
+const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const { test } = require('node:test');
+const vm = require('node:vm');
+const ts = require('typescript');
+const crypto = require('node:crypto').webcrypto;
+function load(name, globals = {}) {
+  const exports = {};
+  vm.runInNewContext(ts.transpileModule(readFileSync(`${__dirname}/src/lib/${name}.ts`, 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS },
+  }).outputText, { exports, Date, crypto, Uint8Array, TextEncoder, btoa: value => Buffer.from(value, 'binary').toString('base64'), ...globals });
+  return exports;
+}
+const { treasuryOperation, treasuryId } = load('treasuryOperation');
+const fields = { amount: '123.50', date: '2026-01-02T12:30:00Z', reason: ' Test ', bank: '4', employee: '5', target: '6', method: 'Espèces' };
+test('all mobile treasury forms create immutable relay payloads with stable client id and dates', () => {
+  for (const action of ['deposit_create', 'expense_create', 'cash_in', 'cash_out', 'correction_in', 'correction_out', 'withdrawal_create', 'transfer_create', 'advance_create']) {
+    const result = treasuryOperation(action, fields, 'stable-id');
+    assert.equal(result.remote_id, 'stable-id');
+    assert.equal(result.payload.client_id, 'stable-id');
+    assert.equal(result.payload.amount, 123.5);
+    assert.equal(result.payload.date, '2026-01-02T12:30:00.000Z');
+    assert.equal(result.payload.reason, 'Test');
+  }
+  assert.equal(treasuryOperation('correction_out', fields, 'id').payload.kind, 'correction');
+  assert.equal(treasuryOperation('cash_in', fields, 'id').payload.type, 'in');
+  assert.equal(treasuryOperation('transfer_create', fields, 'id').payload.target_session_id, 6);
+  assert.equal(treasuryOperation('advance_create', { ...fields, method: 'Banque' }, 'id').payload.bank_account_id, 4);
+  assert.equal(fields.reason, ' Test ');
+  assert.match(treasuryId(), /^[a-f0-9]{32}$/);
+  assert.notEqual(treasuryId(), treasuryId());
+});
+test('forms reject empty/invalid amounts, dates, reasons and required accounts before posting', () => {
+  for (const value of ['', '0', '-1', 'NaN', 'Infinity']) assert.throws(() => treasuryOperation('cash_in', { ...fields, amount: value }, 'id'));
+  for (const invalid of [{ reason: ' ' }, { date: '' }, { date: 'invalid' }]) assert.throws(() => treasuryOperation('cash_out', { ...fields, ...invalid }, 'id'));
+  for (const [action, invalid] of [['deposit_create', { bank: '' }], ['transfer_create', { target: '' }], ['advance_create', { employee: '' }], ['expense_create', { method: 'Banque', bank: '' }]]) {
+    assert.throws(() => treasuryOperation(action, { ...fields, ...invalid }, 'id'));
+  }
+});
+test('Android file bridge resolves only its own saved result, preserves UTF-8 and handles cancel/error', async () => {
+  const listeners = new Set();
+  let mode = 'saved';
+  const window = {
+    addEventListener(name, listener) { listeners.add(listener); },
+    removeEventListener(name, listener) { listeners.delete(listener); },
+    EasyGestFiles: { save(id, name, mime, encoded) {
+      assert.equal(name, 'rapport.xls'); assert.equal(mime, 'application/vnd.ms-excel');
+      assert.equal(Buffer.from(encoded, 'base64').toString('utf8'), 'Dépenses');
+      for (const listener of [...listeners]) listener({ detail: { id: 'other', path: 'wrong' } });
+      for (const listener of [...listeners]) listener({ detail: { id, path: 'content://saved/report', error: mode === 'error' ? 'write failed' : '', cancelled: mode === 'cancel' } });
+    } },
+  };
+  const { saveReportFile } = load('reportFiles', { window });
+  assert.equal(await saveReportFile('rapport.xls', 'Dépenses', 'application/vnd.ms-excel'), 'content://saved/report');
+  mode = 'cancel';
+  assert.equal(await saveReportFile('rapport.xls', 'Dépenses', 'application/vnd.ms-excel'), '');
+  mode = 'error';
+  await assert.rejects(saveReportFile('rapport.xls', 'Dépenses', 'application/vnd.ms-excel'), /write failed/);
+  assert.equal(listeners.size, 0);
+});
+test('mobile forms render required treasury fields, permission gates, period totals and relay statuses', () => {
+  const React = require('react');
+  const { renderToStaticMarkup } = require('react-dom/server');
+  const source = ts.transpileModule(readFileSync(`${__dirname}/src/components/TreasuryOperations.tsx`, 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
+  }).outputText;
+  const permissions = ['caisse_operations', 'recette_enregistrer', 'versements_gerer', 'tresorerie_consulter', 'depenses_gerer', 'paie_payer', 'soldes_consulter', 'rapports_exporter'];
+  function render(actions, rights = permissions) {
+    let slot = 0;
+    const data = { permissions: rights, banks: [], sessions: [], employees: [], movements: [], deposits: [], withdrawals: [], advances: [{ id: 1, date: '2026-02-01', amount: 10, reason: 'Test', employee: 'Worker' }], available: true,
+      totals: { sales: 270, expenses: 15, receipts: 10 }, stores: [{ uid: 'one', label: 'Magasin A' }, { uid: 'two', label: 'Magasin B' }] };
+    const exports = {};
+    const hooks = { ...React, useEffect() {}, useCallback: callback => callback, useRef: value => ({ current: value }),
+      useState(value) {
+        const current = slot++;
+        if (current === 0) return [data, () => {}];
+        if (current === 1) return [['pending', 'applied', 'rejected'].map((status, id) => ({ id, kind: 'expense_create', status, detail: status === 'rejected' ? 'Droit insuffisant' : '', created_at: '2026-02-01T12:00:00Z' })), () => {}];
+        return [typeof value === 'function' ? value() : value, () => {}];
+      } };
+    function dependency(name) {
+      if (name === 'react') return hooks;
+      if (name === '../api/client') return { default: {} };
+      if (name === '../lib/treasuryOperation') return { treasuryOperation, treasuryId };
+      if (name === '../lib/apiErrors') return { apiErrorMessage: String };
+      if (name === '../lib/exportCsv') return { exportCsv() {} };
+      return require(name);
+    }
+    vm.runInNewContext(source, { exports, require: dependency, Date });
+    return renderToStaticMarkup(exports.default({ mobile: true, actions, period: { date_from: '2026-02-01', date_to: '2026-02-28' }, sort: 'asc' }));
+  }
+  const transfer = render(['transfer_create']);
+  for (const label of ['Magasin A', 'Caisse destinataire', 'Montant', 'Date et heure', 'Motif obligatoire', '270 FCFA', '15 FCFA', 'Droit insuffisant', 'PDF', 'Excel']) assert.ok(transfer.includes(label), label);
+  assert.match(transfer, /type="datetime-local"/);
+  assert.ok(render(['advance_create']).includes('Travailleur'));
+  assert.ok(render(['advance_create']).includes('Worker'));
+  assert.ok(!transfer.includes('expense_create'));
+  assert.ok(render(['withdrawal_create']).includes('Compte bancaire'));
+  assert.ok(!render(['transfer_create'], []).includes('<form'));
+});

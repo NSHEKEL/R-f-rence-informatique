@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import axios from "axios";
 import { apiErrorMessage } from "../lib/apiErrors";
+import TreasuryOperations from "../components/TreasuryOperations";
 import {
   Ban,
   BadgeCheck,
@@ -576,6 +577,7 @@ export default function Paie() {
 
   return (
     <div className="space-y-4">
+      {can("paie_payer") && <TreasuryOperations actions={["advance_create"]} />}
       <div className="card flex flex-wrap items-center gap-2 p-3">
         <div className="flex flex-wrap rounded-lg bg-slate-100 p-1 dark:bg-slate-800">
           {TABS.map(([value, label]) => (
