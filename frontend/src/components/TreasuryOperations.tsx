@@ -139,7 +139,7 @@ export default function TreasuryOperations({ mobile = false, token = "", period,
   return <section className={mobile ? "space-y-3" : "card space-y-4 p-4"}>
     <h2 className="font-bold">{mobile ? "Trésorerie" : "Opérations de trésorerie"}</h2>
     {mobile && data && <div aria-label="Synthèse de trésorerie" className="grid grid-cols-2 gap-3">
-      {treasurySummary(data.totals, data.banks).map((card) => <div key={card.key} className={cardStyle}>
+      {treasurySummary(data.totals, data.banks, data.permissions).map((card) => <div key={card.key} className={cardStyle}>
         <p className="text-xs text-slate-500 dark:text-slate-400">{card.label}</p>
         <p className="break-words text-lg font-semibold tabular-nums">{card.value?.toLocaleString("fr-FR")}</p>
         <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">FCFA{card.detail && ` · ${card.detail}`}</p>

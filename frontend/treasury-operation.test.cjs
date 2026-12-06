@@ -159,12 +159,22 @@ test('treasury summary uses existing values only, preserves zero and hides unava
   const { treasurySummary } = load('mobileTreasury');
   const cards = treasurySummary({ expected_cash_sessions: 0, cash_in: 50, cash_out: null, deposits: 20, withdrawals: 5, expenses: 10, advances: 2 }, [
     { id: 1, label: 'Banque A', balance: 100 }, { id: 2, label: 'Banque B', balance: null },
-  ]);
+  ], ['tresorerie_consulter', 'versements_gerer', 'soldes_consulter', 'paie_payer']);
   assert.deepEqual(JSON.parse(JSON.stringify(cards.map(card => [card.label, card.value]))), [
     ['Solde caisse', 0], ['Solde banque', 100], ['Entrées', 50], ['Versements', 20], ['Retraits', 5], ['Dépenses', 10], ['Avances', 2],
   ]);
-  assert.equal(treasurySummary({}, []).length, 0);
-  assert.equal(treasurySummary({ cash_in: NaN, cash_out: Infinity }, []).length, 0);
+  assert.equal(treasurySummary({}, [], []).length, 0);
+  assert.equal(treasurySummary({ cash_in: NaN, cash_out: Infinity }, [], []).length, 0);
   assert.match(cards[0].detail, /sessions de la période/);
   assert.equal(cards[1].detail, 'Banque A');
+  const hidden = { advances: 0, deposits: 0, withdrawals: 0 };
+  const bank = [{ id: 1, label: 'Banque', balance: 0 }];
+  assert.equal(treasurySummary(hidden, bank, []).length, 0);
+  assert.equal(treasurySummary(hidden, bank, ['soldes_consulter']).length, 0);
+  assert.equal(treasurySummary(hidden, bank, ['tresorerie_consulter']).length, 0);
+  assert.deepEqual(JSON.parse(JSON.stringify(treasurySummary(hidden, bank, ['paie_payer']).map(card => card.key))), ['advances']);
+  for (const right of ['versements_gerer', 'versements_valider']) {
+    assert.deepEqual(JSON.parse(JSON.stringify(treasurySummary(hidden, bank, ['tresorerie_consulter', right]).map(card => card.key))), ['deposits', 'withdrawals']);
+    assert.deepEqual(JSON.parse(JSON.stringify(treasurySummary(hidden, bank, ['tresorerie_consulter', right, 'soldes_consulter']).map(card => card.key))), ['bank-1', 'deposits', 'withdrawals']);
+  }
 });
