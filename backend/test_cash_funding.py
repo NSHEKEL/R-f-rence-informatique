@@ -113,6 +113,16 @@ class CashFundingTests(unittest.TestCase):
         self.expense(20, cash_session_id=self.target.id)
         self.assertEqual((self.balance(), self.balance(self.target)), (960, 30))
 
+    def test_insufficient_warning_requires_balance_permission_for_expenses_movements_and_mobile(self):
+        self.user.role = "gestionnaire"
+        self.db.add(RolePermission(role="gestionnaire", permission="caisse_operations", allowed=True))
+        self.db.commit()
+        self.assertEqual(self.expense(5000).funding_warning, "")
+        self.assertEqual(self.movement(5000).funding_warning, "")
+        detail = mobile_ops._apply(self.db, "cash_movement_create", {"type": "out", "amount": 5000, "reason": "Charge"}, self.user)
+        self.assertNotIn("insuffisant", detail)
+        self.assertLess(self.balance(), 0)
+
     def test_no_open_tills_preserves_original_behaviour(self):
         self.source.closed_at = self.target.closed_at = datetime.now(timezone.utc)
         self.db.commit()

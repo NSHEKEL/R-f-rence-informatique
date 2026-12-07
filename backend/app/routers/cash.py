@@ -128,7 +128,7 @@ def funding_session(db, user, amount, requested=None):
         if requested is not None and session is None:
             raise HTTPException(409, "La caisse choisie n'est plus ouverte : actualisez le choix")
     warning = ""
-    if session is not None and session_amounts(db, session).expected_cash < amount:
+    if session is not None and has_permission(db, user, "soldes_consulter") and session_amounts(db, session).expected_cash < amount:
         warning = f"Solde insuffisant dans la caisse #{session.id} : opération enregistrée sans blocage."
     return session, warning
 
@@ -465,6 +465,7 @@ def create_movement(payload: CashMovementCreate, request: Request,
     out = CashMovementOut.model_validate(row)
     if not has_permission(db, user, "soldes_consulter"):
         out.amount = None
+        out.funding_warning = ""
     return out
 
 
