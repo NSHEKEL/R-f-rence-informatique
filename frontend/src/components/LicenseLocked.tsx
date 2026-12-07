@@ -9,6 +9,7 @@ import {
   RefreshCw,
 } from "lucide-react";
 import api from "../api/client";
+import { whatsappLink } from "../lib/whatsapp";
 import { useLicense } from "../context/LicenseContext";
 import { formatDate } from "../api/client";
 
@@ -88,7 +89,7 @@ export default function LicenseLocked({
           )}
           {support.whatsapp && (
             <a
-              href={`https://wa.me/${support.whatsapp.replace(/[^0-9]/g, "")}`}
+              href={whatsappLink(support.whatsapp)}
               target="_blank"
               rel="noreferrer"
               className="btn-ghost flex items-center justify-center gap-2 border border-emerald-300 text-emerald-700"
