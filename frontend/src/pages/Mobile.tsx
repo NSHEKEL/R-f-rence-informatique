@@ -172,6 +172,31 @@ function CashDetails({ details, view = "all" }: { details?: Record<string, numbe
   return <div className="text-xs text-slate-600 dark:text-slate-300">{Object.entries(labels).filter(([key]) => view === "all" || ((key === "cash_sales" || key === "mobile_money_sales") === (view === "sales"))).map(([key, label]) => <p key={key}>{label} : {details[key] == null ? "—" : money(details[key])}</p>)}{view !== "sales" && Boolean(details.mobile_money_to_cash) && <p>Mobile Money converti en espèces</p>}</div>;
 }
 
+function SummaryCards({ summary, expanded, onToggle }: { summary: Summary; expanded: boolean; onToggle: () => void }) {
+  return (
+    <div className="grid grid-cols-2 gap-3">
+      <div className="rounded-xl bg-white p-3 shadow-sm dark:bg-slate-900">
+        <p className="text-xs text-slate-500 dark:text-slate-400">Aujourd'hui</p>
+        <p className="text-lg font-semibold">{money(summary.today_total)}</p>
+        <p className="text-xs text-slate-400">{summary.today_count} vente(s) · Net après retours</p>
+        <p className="text-xs text-red-700 dark:text-red-300">Retours : −{money(summary.today_returns_total ?? 0)} ({summary.today_returns_count ?? 0})</p>
+        <CashDetails details={summary.today_cash_detail} view="sales" />
+        <div id="mobile-day-details" hidden={!expanded}>
+          <CashDetails details={summary.today_cash_detail} view="other" />
+          <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">Solde physique attendu avant remise : {summary.today_expected_cash == null ? "non disponible (synchronisation / droits)" : money(summary.today_expected_cash)} · remis au patron : {summary.today_remitted_cash == null ? "—" : money(summary.today_remitted_cash)} · restant en caisse : {summary.today_remaining_cash == null ? "—" : money(summary.today_remaining_cash)}</p>
+        </div>
+        <button type="button" aria-expanded={expanded} aria-controls="mobile-day-details" className="mt-2 text-xs font-medium text-brand-600 dark:text-brand-300" onClick={onToggle}>{expanded ? "Afficher moins" : "Afficher plus"}</button>
+      </div>
+      <div className="rounded-xl bg-white p-3 shadow-sm dark:bg-slate-900">
+        <p className="text-xs text-slate-500 dark:text-slate-400">Ce mois</p>
+        <p className="text-lg font-semibold">{money(summary.month_total)}</p>
+        <p className="text-xs text-slate-400">{summary.month_count} vente(s) · Net après retours</p>
+        <p className="text-xs text-red-700 dark:text-red-300">Retours : −{money(summary.month_returns_total ?? 0)} ({summary.month_returns_count ?? 0})</p>
+      </div>
+    </div>
+  );
+}
+
 function initials(value: string): string {
   const parts = value.trim().split(/\s+/).filter(Boolean);
   return parts
@@ -255,6 +280,7 @@ export default function Mobile() {
   const [fresh, setFresh] = useState("");
   const [showNotifs, setShowNotifs] = useState(false);
   const [showDayDetails, setShowDayDetails] = useState(false);
+  useEffect(() => { setShowDayDetails(false); }, [tab, showReturns]);
   const [dismissedUpdate, setDismissedUpdate] = useState(() => localStorage.getItem(UPDATE_DISMISSED_KEY) ?? "");
   const known = useRef<string>("");
   const knownReturn = useRef<string | null>(null);
@@ -553,32 +579,7 @@ export default function Mobile() {
             </button>
 
             {summary && (
-              <div className="grid grid-cols-2 gap-3">
-                <div className="rounded-xl bg-white p-3 shadow-sm dark:bg-slate-900">
-                  <p className="text-xs text-slate-500 dark:text-slate-400">Aujourd'hui</p>
-                  <p className="text-lg font-semibold">{money(summary.today_total)}</p>
-                  <p className="text-xs text-slate-400">{summary.today_count} vente(s) · Net après retours</p>
-                  <p className="text-xs text-red-700 dark:text-red-300">Retours : −{money(summary.today_returns_total ?? 0)} ({summary.today_returns_count ?? 0})</p>
-                  <CashDetails details={summary.today_cash_detail} view="sales" />
-                  <div id="mobile-day-details" hidden={!showDayDetails}>
-                    <CashDetails details={summary.today_cash_detail} view="other" />
-                    <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">Solde physique attendu avant remise : {summary.today_expected_cash == null ? "non disponible (synchronisation / droits)" : money(summary.today_expected_cash)} · remis au patron : {summary.today_remitted_cash == null ? "—" : money(summary.today_remitted_cash)} · restant en caisse : {summary.today_remaining_cash == null ? "—" : money(summary.today_remaining_cash)}</p>
-                  </div>
-                  <button type="button" aria-expanded={showDayDetails} aria-controls="mobile-day-details" className="mt-2 text-xs font-medium text-brand-600 dark:text-brand-300" onClick={() => setShowDayDetails((value) => !value)}>{showDayDetails ? "Afficher moins" : "Afficher plus"}</button>
-                </div>
-                <div className="rounded-xl bg-white p-3 shadow-sm dark:bg-slate-900">
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Ce mois
-                  </p>
-                  <p className="text-lg font-semibold">
-                    {money(summary.month_total)}
-                  </p>
-                  <p className="text-xs text-slate-400">
-                    {summary.month_count} vente(s) · Net après retours
-                  </p>
-                  <p className="text-xs text-red-700 dark:text-red-300">Retours : −{money(summary.month_returns_total ?? 0)} ({summary.month_returns_count ?? 0})</p>
-                </div>
-              </div>
+              <SummaryCards summary={summary} expanded={showDayDetails} onToggle={() => setShowDayDetails((value) => !value)} />
             )}
 
             {update?.available && isNewerVersion(update.latest_version, appVersion) && dismissedUpdate !== update.latest_version && (
@@ -772,34 +773,7 @@ export default function Mobile() {
           <>
             <p className="rounded-xl bg-white p-3 text-sm dark:bg-slate-900">Période : {accounting?.period_count ?? 0} ticket(s) · Ventes nettes après retours : {money(accounting?.period_total ?? 0)}</p>
             {summary && (
-              <div className="grid grid-cols-2 gap-3">
-                <div className="rounded-xl bg-white p-3 shadow-sm dark:bg-slate-900">
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Aujourd'hui
-                  </p>
-                  <p className="text-lg font-semibold">
-                    {money(summary.today_total)}
-                  </p>
-                  <p className="text-xs text-slate-400">
-                    {summary.today_count} vente(s) · Net après retours
-                  </p>
-                  <p className="text-xs text-red-700 dark:text-red-300">Retours : −{money(summary.today_returns_total ?? 0)} ({summary.today_returns_count ?? 0})</p>
-                  <CashDetails details={summary.today_cash_detail} />
-                  <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">Solde physique attendu avant remise : {summary.today_expected_cash == null ? "non disponible (synchronisation / droits)" : money(summary.today_expected_cash)} · remis au patron : {summary.today_remitted_cash == null ? "—" : money(summary.today_remitted_cash)} · restant en caisse : {summary.today_remaining_cash == null ? "—" : money(summary.today_remaining_cash)}</p>
-                </div>
-                <div className="rounded-xl bg-white p-3 shadow-sm dark:bg-slate-900">
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Ce mois
-                  </p>
-                  <p className="text-lg font-semibold">
-                    {money(summary.month_total)}
-                  </p>
-                  <p className="text-xs text-slate-400">
-                    {summary.month_count} vente(s) · Net après retours
-                  </p>
-                  <p className="text-xs text-red-700 dark:text-red-300">Retours : −{money(summary.month_returns_total ?? 0)} ({summary.month_returns_count ?? 0})</p>
-                </div>
-              </div>
+              <SummaryCards summary={summary} expanded={showDayDetails} onToggle={() => setShowDayDetails((value) => !value)} />
             )}
 
             <div className="flex rounded-xl bg-white p-1 text-sm shadow-sm dark:bg-slate-900">
