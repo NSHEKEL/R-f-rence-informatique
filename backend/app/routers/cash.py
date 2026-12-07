@@ -567,11 +567,11 @@ def close_session(
     return _detail(db, session, current_user)
 
 
-def _close_session(db, session, payload, current_user):
-    totals = session_amounts(db, session)
+def _close_session(db, session, payload, current_user, *, automatic=False, totals=None):
+    totals = totals if totals is not None else session_amounts(db, session)
     if payload.kept_balance is not None and payload.kept_balance > payload.closing_balance:
         raise HTTPException(400, "Le montant laissé en caisse ne peut pas dépasser le montant compté")
-    if not has_permission(db, current_user, "soldes_consulter") and not payload.note.strip():
+    if not automatic and not has_permission(db, current_user, "soldes_consulter") and not payload.note.strip():
         raise HTTPException(status_code=400, detail="Une note est obligatoire pour clôturer sans accès aux soldes")
     gap = payload.closing_balance - totals.expected_cash
     if abs(gap) >= 1 and not payload.note.strip():
@@ -580,7 +580,7 @@ def _close_session(db, session, payload, current_user):
             detail="Un écart de caisse exige une justification (note obligatoire)",
         )
     session.closed_at = datetime.now(timezone.utc)
-    session.closed_by_id = current_user.id
+    session.closed_by_id = None if automatic else current_user.id
     session.closing_balance = payload.closing_balance
     session.kept_balance = payload.kept_balance
     session.remitted_amount = payload.closing_balance - payload.kept_balance if payload.kept_balance is not None else None
@@ -597,9 +597,9 @@ def _close_session(db, session, payload, current_user):
     db.add(
         Notification(
             kind="caisse",
-            title="Fermeture de caisse",
+            title="Fermeture automatique de caisse" if automatic else "Fermeture de caisse",
             message=(
-                f"{current_user.name} a fermé sa caisse"
+                f"Système : caisse de {current_user.name} fermée automatiquement, non comptée" if automatic else f"{current_user.name} a fermé sa caisse"
             ),
             link="/caisse",
         )

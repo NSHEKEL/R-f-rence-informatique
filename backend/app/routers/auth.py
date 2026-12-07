@@ -15,6 +15,7 @@ from ..auth import (
     create_access_token,
     get_current_user,
     hash_password,
+    record_activity,
     verify_password,
 )
 from ..database import get_db
@@ -94,11 +95,18 @@ def login(payload: LoginRequest, request: Request, db: Session = Depends(get_db)
         )
         raise HTTPException(status_code=403, detail="Compte désactivé")
     _attempts.pop(key, None)
+    record_activity(db, user)
     log_event(db, "connexion", user=user, station=station)
     token = create_access_token(user)
     grant = issue(db, user, payload.offline_device_id, payload.offline_device_public_key,
                   user.role == "admin" or not getattr(request.state, "network_restricted", False) or getattr(request.state, "workstation_status", "") == "approved", workstation_ip=station, nonce=payload.offline_nonce)
     return Token(access_token=token, **grant)
+
+
+@router.post("/logout", status_code=204)
+def logout(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    user.logged_out_at = datetime.now(timezone.utc)
+    db.commit()
 
 
 @router.post("/forgot-password", response_model=ForgotPasswordResult)

@@ -42,6 +42,8 @@ COLUMNS: dict[str, dict[str, str]] = {
         "role": "VARCHAR DEFAULT 'admin'",
         "photo": "TEXT DEFAULT ''",
         "notification_kinds": "VARCHAR DEFAULT ''",
+        "last_activity_at": "TIMESTAMP",
+        "logged_out_at": "TIMESTAMP",
     },
     "notifications": {
         "read_by": "TEXT DEFAULT '[]'",

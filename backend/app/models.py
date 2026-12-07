@@ -41,6 +41,8 @@ class User(Base):
     # empty means "none" for a non-admin (admins are always subscribed to
     # everything).
     notification_kinds = Column(String, default="")
+    last_activity_at = Column(DateTime, nullable=True)
+    logged_out_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=utcnow)
 
 
