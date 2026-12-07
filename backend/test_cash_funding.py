@@ -68,7 +68,7 @@ class CashFundingTests(unittest.TestCase):
             self.expense(10, user=self.other, cash_session_id=self.source.id)
         self.assertEqual(refused.exception.status_code, 403)
         self.db.rollback()
-        self.assertEqual(cash.funding_options(self.db, self.other)["recommended_funding_id"], self.target.id)
+        self.assertIsNone(cash.funding_options(self.db, self.other)["recommended_funding_id"])
 
     def test_admin_without_till_is_counted_globally_once(self):
         self.db.delete(self.source)
@@ -88,10 +88,21 @@ class CashFundingTests(unittest.TestCase):
         row = self.movement(100)
         self.assertEqual(row.session_id, self.target.id)
         options = cash.funding_options(self.db, self.user)
-        self.assertEqual(options["recommended_funding_id"], self.target.id)
+        self.assertIsNone(options["recommended_funding_id"])
         self.assertIsNone(options["funding_sessions"][0]["expected_cash"])
         data = treasury.history(db=self.db, user=self.user)
-        self.assertEqual(data["recommended_funding_id"], self.target.id)
+        self.assertIsNone(data["recommended_funding_id"])
+
+    def test_no_balance_permission_hides_ranking_in_live_and_snapshot_options(self):
+        self.user.role = "gestionnaire"
+        self.db.add(RolePermission(role="gestionnaire", permission="caisse_operations", allowed=True))
+        self.target.opening_balance = 5000
+        self.db.commit()
+        for options in [cash.funding_options(self.db, self.user),
+                        report(snapshot(self.db), {"caisse_operations"}, self.user.email, True)]:
+            self.assertEqual([row["id"] for row in options["funding_sessions"]], sorted([self.source.id, self.target.id]))
+            self.assertIsNone(options["recommended_funding_id"])
+            self.assertTrue(all(row["expected_cash"] is None for row in options["funding_sessions"]))
 
     def test_legacy_unattached_expenses_keep_author_and_time_matching(self):
         self.db.add_all([Expense(label="Old", amount=40, payment_method="Espèces", created_by_id=self.user.id),

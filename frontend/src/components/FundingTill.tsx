@@ -26,6 +26,6 @@ export default function FundingTill({ options, amount, onChange, onManualChange 
     </select></label>
     {selected && <p className="text-xs text-slate-500">Caisse choisie : {selected.label} · #{selected.id}{selected.expected_cash != null ? ` — ${formatXOF(selected.expected_cash)}` : ""}</p>}
     {insufficient && <p role="status" className="text-xs text-amber-700">Solde insuffisant : l’opération restera autorisée.</p>}
-    {!selected && <p role="status" className="text-xs text-amber-700">{unavailable ? "Choix indisponible : le magasin déterminera la caisse à l’enregistrement." : "Aucune caisse disponible dans les données chargées. Le magasin vérifiera à l’enregistrement."}</p>}
+    {!selected && <p role="status" className="text-xs text-amber-700">{unavailable ? "Choix indisponible : le magasin déterminera la caisse à l’enregistrement." : data.funding_sessions?.length ? "Caisse déterminée automatiquement à l’enregistrement." : "Aucune caisse disponible dans les données chargées. Le magasin vérifiera à l’enregistrement."}</p>}
   </div>;
 }

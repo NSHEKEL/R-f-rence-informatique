@@ -97,11 +97,11 @@ def funding_options(db, user):
     query = db.query(CashSession).filter(CashSession.closed_at.is_(None))
     if user.role == "vendeur":
         query = query.filter(CashSession.opened_by_id == user.id)
-    sessions = sorted(query.all(), key=lambda row: (-session_amounts(db, row).expected_cash, row.id))
     balances = has_permission(db, user, "soldes_consulter")
+    sessions = sorted(query.all(), key=lambda row: (-session_amounts(db, row).expected_cash, row.id) if balances else row.id)
     return {"funding_sessions": [{"id": row.id, "label": row.opened_by.name if row.opened_by else str(row.id),
              "expected_cash": session_amounts(db, row).expected_cash if balances else None} for row in sessions],
-            "recommended_funding_id": sessions[0].id if sessions else None}
+            "recommended_funding_id": sessions[0].id if sessions and balances else None}
 
 
 def funding_session(db, user, amount, requested=None):

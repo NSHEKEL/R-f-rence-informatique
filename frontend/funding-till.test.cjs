@@ -44,6 +44,12 @@ test('shared desktop/mobile form shows chosen till, changes manually, and warns 
   assert.match(renderToStaticMarkup(render({})), /Aucune caisse disponible/);
 });
 
+test('hidden balances retain neutral automatic selection without exposing a till', () => {
+  const options = { funding_sessions: [{ id: 1, label: 'A', expected_cash: null }, { id: 2, label: 'B', expected_cash: null }], recommended_funding_id: null };
+  assert.equal(logic.fundingChoice(options, '', 100).selected, undefined);
+  assert.equal(logic.fundingChoice(options, '2', 100).selected.id, 2);
+});
+
 test('all cash expense/exit forms wire the explicit funding till without changing other operations', () => {
   for (const file of ['pages/Comptabilite.tsx', 'pages/Caisse.tsx', 'components/TreasuryOperations.tsx']) {
     const source = readFileSync(`${__dirname}/src/${file}`, 'utf8');

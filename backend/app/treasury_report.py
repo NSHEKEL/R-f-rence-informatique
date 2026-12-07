@@ -35,8 +35,8 @@ def report(snapshot, permissions, email, full_view, date_from=None, date_to=None
                       "advances": sum(row["amount"] for row in data["advances"])}
     funding = sorted([dict(row) for row in snapshot.get("funding_sessions", []) if
                       (full_view if funding_full_view is None else funding_full_view) or (row.get("seller_email") or "").lower() == email.lower()],
-                     key=lambda row: (-(row.get("expected_cash") or 0), row["id"])) if {"caisse_operations", "depenses_gerer"} & permissions else []
-    data["recommended_funding_id"] = funding[0]["id"] if funding else None
+                     key=lambda row: (-(row.get("expected_cash") or 0), row["id"]) if "soldes_consulter" in permissions else (row["id"],)) if {"caisse_operations", "depenses_gerer"} & permissions else []
+    data["recommended_funding_id"] = funding[0]["id"] if funding and "soldes_consulter" in permissions else None
     if "soldes_consulter" not in permissions:
         for row in funding:
             row["expected_cash"] = None
