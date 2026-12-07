@@ -201,6 +201,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }
 
   function logout() {
+    const token = localStorage.getItem("ri_token");
+    if (token) void api.post("/auth/logout", {}, { headers: { Authorization: `Bearer ${token}` } }).catch(() => {});
     setRecoveryWarning("");
     if (desktopOffline.available()) void desktopOffline.command("logout").then(() => desktopOffline.refresh());
     setDesktopBound(false);
