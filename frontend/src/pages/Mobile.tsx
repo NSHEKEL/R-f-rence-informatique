@@ -32,6 +32,7 @@ import TreasuryOperations from "../components/TreasuryOperations";
 import type { TreasuryAction } from "../lib/treasuryOperation";
 import { version as appVersion } from "../../package.json";
 import { isNewerVersion } from "../lib/mobileUpdate";
+import { whatsappLink } from "../lib/whatsapp";
 
 /**
  * Consultation of the shop from a phone, wherever it is.
@@ -731,7 +732,7 @@ export default function Mobile() {
                     Icon: LifeBuoy,
                     cls: "bg-rose-100 text-rose-600 dark:bg-rose-950",
                     action: () =>
-                      window.open("https://wa.me/225710069059", "_blank"),
+                      window.open(whatsappLink("0710069059"), "_blank"),
                   },
                   {
                     label: "À propos",

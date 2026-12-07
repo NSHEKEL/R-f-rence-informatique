@@ -26,6 +26,7 @@ function mount(summary, error = '', update = null, dismissed = null, { tab = 'ac
       if (name === '../context/ThemeContext') return { useTheme: () => ({ theme: 'light', toggle() {} }) };
       if (name === '../lib/mobilePeriod') return load('mobilePeriod');
       if (name === '../lib/mobileUpdate') return load('mobileUpdate');
+      if (name === '../lib/whatsapp') return load('whatsapp');
       if (name === '../../package.json') return require('./package.json');
       if (name === '../lib/mobileNavigation') return load('mobileNavigation');
       if (name === '../lib/mobileNotifications') return { mobileNotifications: () => [] };
