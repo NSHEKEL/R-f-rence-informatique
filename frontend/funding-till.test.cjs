@@ -37,6 +37,8 @@ test('shared desktop/mobile form shows chosen till, changes manually, and warns 
   const first = render();
   assert.equal(resolved.at(-1), undefined);
   assert.doesNotMatch(renderToStaticMarkup(first), /Caisse choisie : Caisse B/);
+  assert.match(renderToStaticMarkup(first), /Automatique — la plus remplie/);
+  assert.doesNotMatch(renderToStaticMarkup(first), /Automatique[^<]*#/);
   assert.doesNotMatch(renderToStaticMarkup(first), /Solde insuffisant/);
   assert.match(renderToStaticMarkup(first), /plus remplie/);
   assert.doesNotMatch(renderToStaticMarkup(first), /disabled/);
