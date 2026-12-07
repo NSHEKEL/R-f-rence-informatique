@@ -38,10 +38,18 @@ test("Ma caisse renders a previous-day open session with closing available", asy
   let index = 0;
   let effect;
   let allowClose = true;
-  const session = { id: 17, business_day: '2026-11-07', opened_at: '2026-11-07T08:00:00Z', closed_at: null, sales: [] };
+  let session = { id: 17, business_day: '2026-11-07', opened_at: '2026-11-07T08:00:00Z', closed_at: null, sales: [] };
+  let failMovements = false;
+  const own = { id: 1, created_at: '2026-11-07T08:30:00Z', type: 'out', reason: 'Own movement', amount: 10 };
+  const crossTill = { ...own, id: 2, reason: 'Cross-till movement' };
   const requests = [];
   const api = { get: async (path) => {
     requests.push(path);
+    if (path === '/cash-sessions/17/movements') return { data: [own] };
+    if (path === '/cash-sessions/recorded-movements') {
+      if (failMovements) throw new Error('Unavailable');
+      return { data: [own, crossTill] };
+    }
     return { data: path === '/cash-sessions/today' ? session : [] };
   } };
   const hooks = { ...React,
@@ -83,8 +91,16 @@ test("Ma caisse renders a previous-day open session with closing available", asy
   assert.match(html, /Fermer ma caisse/);
   assert.doesNotMatch(html, /Ouvrir ma caisse|Caisse non ouverte/);
   assert.ok(requests.includes('/cash-sessions/17/movements'));
+  assert.equal((html.match(/Own movement/g) || []).length, 1);
+  assert.equal((html.match(/Cross-till movement/g) || []).length, 1);
   allowClose = false;
   assert.doesNotMatch(render(), /Fermer ma caisse/);
+  session = null;
+  render(); effect(); await new Promise(setImmediate);
+  assert.match(render(), /Cross-till movement/);
+  failMovements = true;
+  effect(); await new Promise(setImmediate);
+  assert.match(render(), /Mouvements indisponibles/);
 });
 
 test("Android and desktop expense cards retain real labels and all available metadata", () => {

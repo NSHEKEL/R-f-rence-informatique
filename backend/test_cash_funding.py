@@ -139,6 +139,23 @@ class CashFundingTests(unittest.TestCase):
             self.movement()
         self.assertEqual(refused.exception.status_code, 400)
 
+    def test_recorded_history_includes_cross_till_movements_once_and_only_the_author(self):
+        own = self.movement(10, cash_session_id=self.source.id)
+        other_till = self.movement(10, cash_session_id=self.target.id)
+        self.db.add(CashMovement(session_id=self.source.id, user_id=self.other.id, type="in", amount=20, reason="Other author"))
+        self.db.commit()
+        rows = cash.recorded_movements(db=self.db, user=self.user)
+        self.assertEqual({row.id for row in rows}, {own.id, other_till.id})
+        self.assertEqual(len(rows), 2)
+        yesterday = datetime.now(timezone.utc).date() - timedelta(days=1)
+        self.assertEqual(cash.recorded_movements(date_from=yesterday, date_to=yesterday, db=self.db, user=self.user), [])
+        with self.assertRaises(HTTPException) as refused:
+            cash.recorded_movements(date_from=yesterday + timedelta(days=2), date_to=yesterday, db=self.db, user=self.user)
+        self.assertEqual(refused.exception.status_code, 422)
+        self.user.role = "gestionnaire"
+        self.db.commit()
+        self.assertTrue(all(row.amount is None for row in cash.recorded_movements(db=self.db, user=self.user)))
+
     def test_closed_manual_target_is_not_silently_changed(self):
         self.target.closed_at = datetime.now(timezone.utc)
         self.db.commit()

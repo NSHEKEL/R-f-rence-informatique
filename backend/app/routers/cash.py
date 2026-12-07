@@ -140,6 +140,25 @@ def get_funding_options(db: Session = Depends(get_db), user: User = Depends(get_
     return funding_options(db, user)
 
 
+@router.get("/recorded-movements", response_model=list[CashMovementOut])
+def recorded_movements(date_from: date | None = None, date_to: date | None = None,
+                       db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    start = date_from or date.fromisoformat(business_day())
+    end = date_to or max(start, date.fromisoformat(business_day()))
+    if start > end:
+        raise HTTPException(422, "La date de début doit précéder la date de fin")
+    rows = db.query(CashMovement).filter(CashMovement.user_id == user.id,
+        CashMovement.created_at >= datetime.combine(start, time.min, tzinfo=timezone.utc),
+        CashMovement.created_at <= datetime.combine(end, time.max, tzinfo=timezone.utc)
+    ).order_by(CashMovement.created_at.desc(), CashMovement.id.desc()).all()
+    result = [CashMovementOut.model_validate(row) for row in rows]
+    if not has_permission(db, user, "soldes_consulter"):
+        for row in result:
+            row.amount = None
+            row.funding_warning = ""
+    return result
+
+
 def require_open_till(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
