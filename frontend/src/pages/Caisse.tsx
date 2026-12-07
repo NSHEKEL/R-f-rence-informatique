@@ -51,6 +51,7 @@ export default function Caisse() {
   const [movementAmount, setMovementAmount] = useState("");
   const [movementReason, setMovementReason] = useState("");
   const [fundingId, setFundingId] = useState<number>();
+  const [fundingRevision, setFundingRevision] = useState(0);
 
   useEffect(() => {
     if (canFundOthers && canExit && (!today || today.closed_at)) setMovementType("out");
@@ -112,6 +113,8 @@ export default function Caisse() {
       setFundingNotice(result.data?.funding_warning || "");
       setMovementAmount("");
       setMovementReason("");
+      setFundingId(undefined);
+      setFundingRevision((current) => current + 1);
       await load();
       await refreshTill();
     } catch (err) {
@@ -458,7 +461,7 @@ export default function Caisse() {
             {canExit && <option value="out">Sortie</option>}
           </select></div>
           <div><label className="label">Montant</label><input className="input" type="number" min="0.01" step="0.01" required value={movementAmount} onChange={(e) => setMovementAmount(e.target.value)} /></div>
-          {movementType === "out" && <FundingTill amount={Number(movementAmount)} onChange={setFundingId} />}
+          {movementType === "out" && <FundingTill key={fundingRevision} amount={Number(movementAmount)} onChange={setFundingId} />}
           <div><label className="label">Motif obligatoire</label><input className="input" maxLength={1000} required value={movementReason} onChange={(e) => setMovementReason(e.target.value)} /></div>
           <button className="btn-primary self-end" disabled={saving || !movementReason.trim()}>Enregistrer</button>
         </form>}

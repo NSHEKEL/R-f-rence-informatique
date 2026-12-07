@@ -35,13 +35,26 @@ test('shared desktop/mobile form shows chosen till, changes manually, and warns 
     return element;
   }
   const first = render();
+  assert.equal(resolved.at(-1), undefined);
   assert.match(renderToStaticMarkup(first), /Caisse choisie : Caisse B/);
   assert.match(renderToStaticMarkup(first), /Solde insuffisant/);
   assert.doesNotMatch(renderToStaticMarkup(first), /disabled/);
   first.props.children[0].props.children[1].props.onChange({ target: { value: '1' } });
   assert.match(renderToStaticMarkup(render()), /Caisse choisie : Caisse A/);
   assert.equal(resolved.at(-1), 1);
+  first.props.children[0].props.children[1].props.onChange({ target: { value: '' } });
+  render({ ...options, recommended_funding_id: 1 });
+  assert.equal(resolved.at(-1), undefined);
   assert.match(renderToStaticMarkup(render({})), /Aucune caisse disponible/);
+});
+
+test('desktop reloads funding options after every recorded movement and treasury reloads its report', () => {
+  const page = readFileSync(`${__dirname}/src/pages/Caisse.tsx`, 'utf8');
+  assert.match(page, /setFundingRevision\(\(current\) => current \+ 1\)/);
+  assert.match(page, /FundingTill key=\{fundingRevision\}/);
+  const treasury = readFileSync(`${__dirname}/src/components/TreasuryOperations.tsx`, 'utf8');
+  assert.match(treasury, /await load\(\);/);
+  assert.match(treasury, /options=\{data \?\? \{\}\}/);
 });
 
 test('hidden balances retain neutral automatic selection without exposing a till', () => {

@@ -39,6 +39,12 @@ class CashFundingTests(unittest.TestCase):
         totals = cash._global_totals(self.db, [self.source, self.target], self.user)
         self.assertEqual((totals["cash_expenses"], totals["expected_cash"]), (100, 2950))
 
+    def test_automatic_rechecks_current_balances_for_consecutive_operations(self):
+        self.assertEqual(cash.funding_options(self.db, self.user)["recommended_funding_id"], self.source.id)
+        self.assertEqual(self.movement(980).session_id, self.source.id)
+        self.assertEqual(cash.funding_options(self.db, self.user)["recommended_funding_id"], self.target.id)
+        self.assertEqual(self.movement(10).session_id, self.target.id)
+
     def test_insufficient_everywhere_uses_richest_without_blocking(self):
         row = self.expense(2000)
         self.assertEqual(row.cash_session_id, self.source.id)

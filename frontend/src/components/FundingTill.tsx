@@ -18,7 +18,7 @@ export default function FundingTill({ options, amount, onChange, onManualChange 
   }, [options]);
   const data = options ?? loaded;
   const { selected, insufficient } = fundingChoice(data, manual, amount);
-  useEffect(() => { onChange(selected?.id); }, [selected?.id, onChange]);
+  useEffect(() => { onChange(manual ? Number(manual) : undefined); }, [manual, onChange]);
   return <div className="space-y-1">
     <label className="label">Caisse débitée<select className="input" value={manual} onChange={(event) => { setManual(event.target.value); onManualChange?.(); }}>
       <option value="">Automatique{selected && !manual ? ` — ${selected.label} · #${selected.id}` : " — caisse la plus approvisionnée"}</option>
