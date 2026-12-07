@@ -52,7 +52,7 @@ def _apply(db: Session, kind: str, payload: dict, user: User) -> str:
     if kind == "expense_create":
         result = _new_expense(db, ExpenseCreate(**payload), user)
         db.flush()
-        return f"Dépense #{result.id} enregistrée"
+        return f"Dépense #{result.id} enregistrée. {getattr(result, 'funding_warning', '')}".strip()
     if kind == "expense_delete":
         delete_expense(int(payload.get("expense_id") or 0), db, user)
         return "Dépense supprimée"
@@ -64,7 +64,7 @@ def _apply(db: Session, kind: str, payload: dict, user: User) -> str:
         return f"Bulletin {result.reference} enregistré"
     if kind == "cash_movement_create":
         result = new_movement(db, CashMovementCreate(**payload), user, "Mobile")
-        return f"Mouvement #{result.id} enregistré"
+        return f"Mouvement #{result.id} enregistré. {getattr(result, 'funding_warning', '')}".strip()
     handlers = {"withdrawal_create": (WithdrawalInput, new_withdrawal),
                 "transfer_create": (TransferInput, new_transfer), "advance_create": (AdvanceInput, new_advance)}
     if kind in handlers:

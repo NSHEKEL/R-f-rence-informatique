@@ -85,6 +85,7 @@ test('mobile forms render required treasury fields, permission gates, period tot
       if (name === '../lib/apiErrors') return { apiErrorMessage: String };
       if (name === '../lib/exportCsv') return { exportCsv() {} };
       if (name === '../lib/mobileTreasury') return load('mobileTreasury');
+      if (name === './FundingTill') return { __esModule: true, default: () => null };
       return require(name);
     }
     vm.runInNewContext(source, { exports, require: dependency, Date });
@@ -128,6 +129,7 @@ test('opening a treasury form refreshes its date, but switching the current form
   }).outputText, { exports, Date: Clock, require(name) {
     if (name === 'react') return hooks;
     if (name === '../lib/mobileTreasury') return load('mobileTreasury');
+    if (name === './FundingTill') return { __esModule: true, default: () => null };
     if (name === '../lib/treasuryOperation') return { treasuryOperation, treasuryId };
     if (name === '../lib/apiErrors') return { apiErrorMessage: String };
     if (name === '../api/client' || name === '../lib/exportCsv') return {};

@@ -37,11 +37,21 @@ test("Ma caisse renders a previous-day open session with closing available", asy
   const state = [];
   let index = 0;
   let effect;
+  const effects = [];
   let allowClose = true;
-  const session = { id: 17, business_day: '2026-11-07', opened_at: '2026-11-07T08:00:00Z', closed_at: null, sales: [] };
+  let receiptsOnly = false;
+  let session = { id: 17, business_day: '2026-11-07', opened_at: '2026-11-07T08:00:00Z', closed_at: null, sales: [] };
+  let failMovements = false;
+  const own = { id: 1, created_at: '2026-11-07T08:30:00Z', type: 'out', reason: 'Own movement', amount: 10 };
+  const crossTill = { ...own, id: 2, reason: 'Cross-till movement' };
   const requests = [];
   const api = { get: async (path) => {
     requests.push(path);
+    if (path === '/cash-sessions/17/movements') return { data: [own] };
+    if (path === '/cash-sessions/recorded-movements') {
+      if (failMovements) throw new Error('Unavailable');
+      return { data: [own, crossTill] };
+    }
     return { data: path === '/cash-sessions/today' ? session : [] };
   } };
   const hooks = { ...React,
@@ -51,7 +61,7 @@ test("Ma caisse renders a previous-day open session with closing available", asy
       return [state[slot], (value) => { state[slot] = value; }];
     },
     useCallback: (fn) => fn,
-    useEffect: (fn) => { effect = fn; },
+    useEffect: (fn) => { effect = fn; effects.push(fn); },
   };
   const apiErrors = {};
   vm.runInNewContext(ts.transpileModule(readFileSync(`${__dirname}/src/lib/apiErrors.ts`, 'utf8'), {
@@ -64,7 +74,7 @@ test("Ma caisse renders a previous-day open session with closing available", asy
     react: hooks,
     'react-router-dom': { Link: ({ to, children }) => React.createElement('a', { href: to }, children) },
     '../api/client': { default: api, formatXOF: (value) => String(value ?? 0) },
-    '../context/AuthContext': { useAuth: () => ({ user: { name: 'Admin' }, isAdmin: true, can: (key) => key === 'caisse_fermer' ? allowClose : true }) },
+    '../context/AuthContext': { useAuth: () => ({ user: { name: 'Admin' }, isAdmin: true, can: (key) => receiptsOnly ? key === 'recette_enregistrer' : key === 'caisse_fermer' ? allowClose : true }) },
     '../context/TillContext': { useTill: () => ({ today: session, refresh: async () => {} }) },
     '../context/CompanyContext': { useCompany: () => ({ company: {}, printing: { receipt: { width: '80mm' } } }) },
     '../context/SyncContext': { useSyncVersion: () => 0 },
@@ -74,7 +84,7 @@ test("Ma caisse renders a previous-day open session with closing available", asy
   vm.runInNewContext(ts.transpileModule(readFileSync(`${__dirname}/src/pages/Caisse.tsx`, 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: false },
   }).outputText, { exports: output, require: (name) => dependencies[name] || (name.startsWith('../components/') ? { default: () => null } : require(name)) });
-  const render = () => { index = 0; return renderToStaticMarkup(React.createElement(output.default)); };
+  const render = () => { index = 0; effects.length = 0; return renderToStaticMarkup(React.createElement(output.default)); };
   assert.match(render(), /Caisse ouverte depuis le 2026-11-07/);
   effect();
   await new Promise(setImmediate);
@@ -83,8 +93,39 @@ test("Ma caisse renders a previous-day open session with closing available", asy
   assert.match(html, /Fermer ma caisse/);
   assert.doesNotMatch(html, /Ouvrir ma caisse|Caisse non ouverte/);
   assert.ok(requests.includes('/cash-sessions/17/movements'));
+  assert.equal((html.match(/Own movement/g) || []).length, 1);
+  assert.equal((html.match(/Cross-till movement/g) || []).length, 1);
   allowClose = false;
   assert.doesNotMatch(render(), /Fermer ma caisse/);
+  session = null;
+  render(); effect(); await new Promise(setImmediate);
+  assert.match(render(), /Cross-till movement/);
+  failMovements = true;
+  effect(); await new Promise(setImmediate);
+  assert.match(render(), /Mouvements indisponibles/);
+  receiptsOnly = true;
+  session = { id: 17, business_day: '2026-11-07', opened_at: '2026-11-07T08:00:00Z', closed_at: null, sales: [] };
+  assert.match(render(), /Motif obligatoire/);
+  assert.match(render(), /value="in"[^>]*>Recette/);
+  index = 0;
+  function editDraft(node) {
+    if (Array.isArray(node)) return node.forEach(editDraft);
+    if (!node?.props) return;
+    if (node.type === 'input' && node.props.maxLength === 1000) node.props.onChange({ target: { value: 'Draft purpose' } });
+    if (node.type === 'input' && node.props.type === 'number' && node.props.required) node.props.onChange({ target: { value: '4321' } });
+    editDraft(node.props.children);
+  }
+  renderToStaticMarkup(React.createElement(() => { const tree = output.default(); editDraft(tree); return tree; }));
+  assert.match(render(), /Draft purpose/);
+  session = { ...session, closed_at: '2026-11-07T23:00:00Z' };
+  assert.doesNotMatch(render(), /Motif obligatoire|value="in"[^>]*>Recette/);
+  effects[0]();
+  session = { ...session, closed_at: null };
+  assert.doesNotMatch(render(), /Draft purpose|value="4321"/);
+  session = { ...session, closed_at: '2026-11-07T23:00:00Z' };
+  receiptsOnly = false;
+  assert.match(render(), /value="out"[^>]*>Sortie/);
+  assert.doesNotMatch(render(), /value="in"[^>]*>Recette/);
 });
 
 test("Android and desktop expense cards retain real labels and all available metadata", () => {

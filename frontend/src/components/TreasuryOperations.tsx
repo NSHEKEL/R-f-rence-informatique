@@ -7,9 +7,11 @@ import { treasuryOperation, treasuryId } from "../lib/treasuryOperation";
 import { exportCsv } from "../lib/exportCsv";
 import type { TreasuryAction, TreasuryFields } from "../lib/treasuryOperation";
 import { treasurySummary } from "../lib/mobileTreasury";
+import FundingTill from "./FundingTill";
+import type { FundingOptions } from "../lib/fundingTill";
 
 interface Entry { id: number; date: string; amount: number | null; reason: string; seller: string; employee?: string; type?: string; kind?: string; status?: string; payment_method?: string }
-interface TreasuryData {
+interface TreasuryData extends FundingOptions {
   permissions: string[];
   banks: { id: number; label: string; balance: number | null; opening?: number; closing?: number; period_flow?: number }[];
   sessions: { id: number; label: string }[];
@@ -55,8 +57,9 @@ export default function TreasuryOperations({ mobile = false, token = "", period,
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
+  const [fundingId, setFundingId] = useState<number>();
   const [localForm, setLocalForm] = useState<TreasuryAction>();
-  const pending = useRef<{ fingerprint: string; id: string } | null>(null);
+  const pending = useRef<{ fingerprint: string; id: string; fundingId?: number } | null>(null);
   const client = useRef<AxiosInstance | null>(null);
   const generation = useRef(0);
   const form = useRef<HTMLElement | null>(null);
@@ -109,15 +112,18 @@ export default function TreasuryOperations({ mobile = false, token = "", period,
     setBusy(true); setError(""); setMessage("");
     try {
       const fingerprint = JSON.stringify({ selected, fields, store: store || data?.installation_uid });
-      if (pending.current?.fingerprint !== fingerprint) pending.current = { fingerprint, id: treasuryId() };
+      if (pending.current?.fingerprint !== fingerprint) pending.current = { fingerprint, id: treasuryId(), fundingId };
       const operation = treasuryOperation(selected, fields, pending.current.id);
+      if (selected === "cash_out" || (selected === "expense_create" && fields.method === "Espèces")) {
+        operation.payload.cash_session_id = pending.current.fundingId;
+      }
       if (mobile) {
         await client.current!.post("/operations", { ...operation, installation_uid: store || data?.installation_uid }, { headers: { Authorization: `Bearer ${token}` } });
         setMessage("Opération en attente de synchronisation avec le magasin.");
       } else {
         const paths: Record<string, string> = { deposit_create: "/bank/deposits", expense_create: "/accounting/expenses", cash_movement_create: "/cash-sessions/movements", withdrawal_create: "/treasury/withdrawals", transfer_create: "/treasury/transfers", advance_create: "/treasury/advances" };
-        await api.post(paths[operation.kind], operation.payload);
-        setMessage("Opération enregistrée.");
+        const result = await api.post(paths[operation.kind], operation.payload);
+        setMessage(result.data?.funding_warning || "Opération enregistrée.");
       }
       pending.current = null; setFields((current) => JSON.stringify(current) === JSON.stringify(fields) ? fieldsNow() : current); await load();
       if (!mobile) await onApplied?.();
@@ -169,6 +175,7 @@ export default function TreasuryOperations({ mobile = false, token = "", period,
       <label className="text-sm">Motif obligatoire<input className="input" required maxLength={1000} value={fields.reason} onChange={(event) => change("reason", event.target.value)} /></label>
       {["expense_create", "advance_create"].includes(selected) ? <label className="text-sm">Mode<select className="input" value={fields.method} onChange={(event) => change("method", event.target.value)}><option>Espèces</option><option>Banque</option></select></label> : <p className="self-center text-sm">Mode : espèces</p>}
       {needBank && <label className="text-sm">Compte bancaire<select className="input" required value={fields.bank} onChange={(event) => change("bank", event.target.value)}><option value="">Choisir</option>{data?.banks.map((row) => <option key={row.id} value={row.id}>{row.label}</option>)}</select></label>}
+      {(selected === "cash_out" || (selected === "expense_create" && fields.method === "Espèces")) && <FundingTill key={`${store}:${selected}`} options={data ?? {}} amount={Number(fields.amount)} onChange={setFundingId} onManualChange={() => { pending.current = null; }} />}
       {selected === "transfer_create" && <label className="text-sm">Caisse destinataire<select className="input" required value={fields.target} onChange={(event) => change("target", event.target.value)}><option value="">Choisir une autre caisse ouverte</option>{data?.sessions.map((row) => <option key={row.id} value={row.id}>{row.label} · #{row.id}</option>)}</select></label>}
       {selected === "advance_create" && <label className="text-sm">Travailleur<select className="input" required value={fields.employee} onChange={(event) => change("employee", event.target.value)}><option value="">Choisir</option>{data?.employees.map((row) => <option key={row.id} value={row.id}>{row.label}</option>)}</select></label>}
       <p className="text-xs text-slate-500">Responsable : compte connecté. Les avances sont enregistrées sans retenue automatique sur la paie.</p>

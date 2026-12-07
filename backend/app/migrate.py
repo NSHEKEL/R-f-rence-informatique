@@ -33,7 +33,7 @@ COLUMNS: dict[str, dict[str, str]] = {
     "inventory_counts": {"counts_json": "TEXT NOT NULL DEFAULT '{}'", "client_updated_at": "TIMESTAMP", "client_id": "VARCHAR NOT NULL DEFAULT ''"},
     "stock_lots": {"depot_id": "INTEGER", "unit_cost": "FLOAT DEFAULT NULL"},
     "stock_movements": {"depot_id": "INTEGER"},
-    "expenses": {"payment_method": "VARCHAR", "bank_account_id": "INTEGER"},
+    "expenses": {"payment_method": "VARCHAR", "bank_account_id": "INTEGER", "cash_session_id": "INTEGER"},
     "debts": {"purchase_id": "INTEGER", "cancelled": f"BOOLEAN DEFAULT {FALSE_LITERAL}"},
     "sale_returns": {"cash_session_id": "INTEGER", "refund_method": "VARCHAR DEFAULT 'Avoir'", "vat_rate_snapshot": "FLOAT"},
     "purchases": {"vat_rate_snapshot": "FLOAT", "payment_method": "VARCHAR", "bank_account_id": "INTEGER"},

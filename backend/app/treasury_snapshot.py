@@ -31,6 +31,10 @@ def snapshot(db, current_balances=None):
                 "reason": reason or "", "payment_method": method or "", **responsible(user_id)}
 
     return {
+        "funding_sessions": [{"id": row.id, "label": users[row.opened_by_id].name if row.opened_by_id in users else str(row.id),
+                              "expected_cash": next((report["amount"] for report in cash_reports if report["id"] == row.id), None),
+                              "seller_email": users[row.opened_by_id].email if row.opened_by_id in users else ""}
+                             for row in sessions.values() if row.closed_at is None],
         "cash_reports": cash_reports,
         "banks": [{"id": row.id, "label": row.label or row.bank_name, "balance": _account_balance(db, row.id)}
                   for row in db.query(BankAccount).filter_by(is_active=True)],
