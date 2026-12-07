@@ -146,7 +146,22 @@ jobs:
           body_path: docs/MIGRATION_SERVEUR.md
           body: |
             **EasyGest — gestion de vente et de stock.**
-
+            
+            ### Caisse et liens d'aide 2.18.66
+            - À partir de 23 h, une caisse restée ouverte est fermée automatiquement
+              dès que son utilisateur s'est déconnecté ou est inactif depuis 30 minutes.
+              Les caisses oubliées des jours précédents sont fermées elles aussi.
+              Le compté reprend le montant attendu, avec la note « Fermeture
+              automatique – non comptée » ; l'État Z est figé comme d'habitude.
+            - Dépenses et sorties saisies par l'administrateur ou le gestionnaire sont
+              prises dans la caisse ouverte la plus remplie, affichée avant validation
+              et modifiable. Chaque opération est comptée une seule fois dans la
+              Caisse globale, même sans caisse personnelle ouverte.
+            - Le lien WhatsApp d'aide garde le 0 : +225 0710069059. Les numéros
+              étrangers écrits avec + ou 00 gardent leur propre indicatif.
+            - Historique des mouvements : la caisse débitée ou créditée est indiquée,
+              y compris pour les transferts. Aucune table supprimée, aucune donnée perdue.
+            
             ### Réparation des caisses historiques 2.18.50
             - Les bases anciennes récupèrent automatiquement les colonnes absentes,
               notamment cash_sessions.offline_mobile_money_to_cash. Fonds et ventes

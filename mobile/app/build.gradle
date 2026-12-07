@@ -10,8 +10,8 @@ android {
         applicationId "ci.easygest.mobile"
         minSdk 24
         targetSdk 34
-        versionCode 21865
-        versionName "2.18.65"
+        versionCode 21866
+        versionName "2.18.66"
     }
 
     buildFeatures {
