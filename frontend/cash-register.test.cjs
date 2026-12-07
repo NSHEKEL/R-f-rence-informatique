@@ -37,6 +37,7 @@ test("Ma caisse renders a previous-day open session with closing available", asy
   const state = [];
   let index = 0;
   let effect;
+  const effects = [];
   let allowClose = true;
   let receiptsOnly = false;
   let session = { id: 17, business_day: '2026-11-07', opened_at: '2026-11-07T08:00:00Z', closed_at: null, sales: [] };
@@ -60,7 +61,7 @@ test("Ma caisse renders a previous-day open session with closing available", asy
       return [state[slot], (value) => { state[slot] = value; }];
     },
     useCallback: (fn) => fn,
-    useEffect: (fn) => { effect = fn; },
+    useEffect: (fn) => { effect = fn; effects.push(fn); },
   };
   const apiErrors = {};
   vm.runInNewContext(ts.transpileModule(readFileSync(`${__dirname}/src/lib/apiErrors.ts`, 'utf8'), {
@@ -83,7 +84,7 @@ test("Ma caisse renders a previous-day open session with closing available", asy
   vm.runInNewContext(ts.transpileModule(readFileSync(`${__dirname}/src/pages/Caisse.tsx`, 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: false },
   }).outputText, { exports: output, require: (name) => dependencies[name] || (name.startsWith('../components/') ? { default: () => null } : require(name)) });
-  const render = () => { index = 0; return renderToStaticMarkup(React.createElement(output.default)); };
+  const render = () => { index = 0; effects.length = 0; return renderToStaticMarkup(React.createElement(output.default)); };
   assert.match(render(), /Caisse ouverte depuis le 2026-11-07/);
   effect();
   await new Promise(setImmediate);
@@ -105,12 +106,26 @@ test("Ma caisse renders a previous-day open session with closing available", asy
   receiptsOnly = true;
   session = { id: 17, business_day: '2026-11-07', opened_at: '2026-11-07T08:00:00Z', closed_at: null, sales: [] };
   assert.match(render(), /Motif obligatoire/);
-  assert.match(render(), /value="in">Recette/);
+  assert.match(render(), /value="in"[^>]*>Recette/);
+  index = 0;
+  function editDraft(node) {
+    if (Array.isArray(node)) return node.forEach(editDraft);
+    if (!node?.props) return;
+    if (node.type === 'input' && node.props.maxLength === 1000) node.props.onChange({ target: { value: 'Draft purpose' } });
+    if (node.type === 'input' && node.props.type === 'number' && node.props.required) node.props.onChange({ target: { value: '4321' } });
+    editDraft(node.props.children);
+  }
+  renderToStaticMarkup(React.createElement(() => { const tree = output.default(); editDraft(tree); return tree; }));
+  assert.match(render(), /Draft purpose/);
   session = { ...session, closed_at: '2026-11-07T23:00:00Z' };
-  assert.doesNotMatch(render(), /Motif obligatoire|value="in">Recette/);
+  assert.doesNotMatch(render(), /Motif obligatoire|value="in"[^>]*>Recette/);
+  effects[0]();
+  session = { ...session, closed_at: null };
+  assert.doesNotMatch(render(), /Draft purpose|value="4321"/);
+  session = { ...session, closed_at: '2026-11-07T23:00:00Z' };
   receiptsOnly = false;
-  assert.match(render(), /value="out">Sortie/);
-  assert.doesNotMatch(render(), /value="in">Recette/);
+  assert.match(render(), /value="out"[^>]*>Sortie/);
+  assert.doesNotMatch(render(), /value="in"[^>]*>Recette/);
 });
 
 test("Android and desktop expense cards retain real labels and all available metadata", () => {
