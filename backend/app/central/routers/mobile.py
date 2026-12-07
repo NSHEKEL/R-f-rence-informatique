@@ -511,13 +511,15 @@ def mobile_update(
     one is published under ``EasyGest.apk``, the release page otherwise).
     """
     _, client = session
-    installation = (
+    installations = (
         db.query(Installation)
         .filter(Installation.client_id == client.id)
-        .order_by(Installation.last_seen.desc().nullslast())
-        .first()
     )
-    current = installation.version if installation else ""
+    recent = installations.filter(Installation.last_seen >= datetime.now(timezone.utc) - timedelta(days=30)).all()
+    current = ""
+    for installation in recent or installations.all():
+        if not current or is_newer(installation.version or "", current):
+            current = installation.version or ""
     try:
         release = updater.latest_release()
     except updater.UpdateError as exc:

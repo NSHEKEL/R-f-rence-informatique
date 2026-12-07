@@ -10,21 +10,23 @@ function load(name) {
   vm.runInNewContext(ts.transpileModule(readFileSync(`${__dirname}/src/lib/${name}.ts`, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText, { exports, Date });
   return exports;
 }
-function mount(summary, error = '') {
+function mount(summary, error = '', update = null, dismissed = null) {
   let slot = 0;
   const state = [];
   const exports = {};
   const hooks = { ...React, useEffect() {}, useCallback: fn => fn, useRef: value => ({ current: value }), useState(initial) {
     const index = slot++;
-    if (!(index in state)) state[index] = index === 9 ? summary : index === 4 ? error : typeof initial === 'function' ? initial() : initial;
+    if (!(index in state)) state[index] = index === 9 ? summary : index === 4 ? error : index === 18 ? update : typeof initial === 'function' ? initial() : initial;
     return [state[index], update => { state[index] = typeof update === 'function' ? update(state[index]) : update; }];
   } };
   vm.runInNewContext(ts.transpileModule(readFileSync(`${__dirname}/src/pages/Mobile.tsx`, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText, {
-    exports, Date, localStorage: { getItem: key => key === 'easygest_mobile_session' ? JSON.stringify({ token: 'mock', name: 'Compte test', company: 'Magasin', role: 'admin', full_view: true }) : null },
+    exports, Date, localStorage: { getItem: key => key === 'easygest_mobile_session' ? JSON.stringify({ token: 'mock', name: 'Compte test', company: 'Magasin', role: 'admin', full_view: true }) : key === 'easygest_mobile_update_dismissed' ? dismissed : null, setItem() {} },
     require(name) {
       if (name === 'react') return hooks;
       if (name === '../context/ThemeContext') return { useTheme: () => ({ theme: 'light', toggle() {} }) };
       if (name === '../lib/mobilePeriod') return load('mobilePeriod');
+      if (name === '../lib/mobileUpdate') return load('mobileUpdate');
+      if (name === '../../package.json') return require('./package.json');
       if (name === '../lib/mobileNavigation') return load('mobileNavigation');
       if (name === '../lib/mobileNotifications') return { mobileNotifications: () => [] };
       if (name === '../lib/apiErrors' || name === '../lib/publisher' || name === '../components/TreasuryOperations') return {};
@@ -60,4 +62,20 @@ test('home day cards handle absent data and unavailable financial details', () =
   assert.ok(!renderToStaticMarkup(mount(null, 'Connexion indisponible')()).includes('Afficher plus'));
   const tree = mount({ today_total: 0, today_count: 0, month_total: 0, month_count: 0 })();
   assert.ok(renderToStaticMarkup(tree).includes('non disponible (synchronisation / droits)'));
+});
+test('mobile update banner compares the frontend build and dismisses only its release', () => {
+  const { version } = require('./package.json');
+  const same = { available: true, latest_version: version, current_version: '2.18.19' };
+  const close = tree => find(tree, node => node.props['aria-label'] === 'Masquer la mise à jour');
+  assert.equal(close(mount(null, '', same)()), undefined);
+  assert.equal(close(mount(null, '', { ...same, latest_version: 'v1.0.0' })()), undefined);
+  const newer = { ...same, latest_version: '999.0.0' };
+  const render = mount(null, '', newer);
+  close(render()).props.onClick();
+  assert.equal(close(render()), undefined);
+  assert.equal(close(mount(null, '', newer, newer.latest_version)()), undefined);
+  assert.ok(close(mount(null, '', newer, '998.0.0')()));
+  const { isNewerVersion } = load('mobileUpdate');
+  assert.equal(isNewerVersion('v2.18.65', '2.18.9'), true);
+  assert.equal(isNewerVersion('2.18.65.0', '2.18.65'), false);
 });

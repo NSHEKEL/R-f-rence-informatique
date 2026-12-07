@@ -30,6 +30,8 @@ import { mobilePeriod } from "../lib/mobilePeriod";
 import type { MobilePreset } from "../lib/mobilePeriod";
 import TreasuryOperations from "../components/TreasuryOperations";
 import type { TreasuryAction } from "../lib/treasuryOperation";
+import { version as appVersion } from "../../package.json";
+import { isNewerVersion } from "../lib/mobileUpdate";
 
 /**
  * Consultation of the shop from a phone, wherever it is.
@@ -153,6 +155,7 @@ const AUTO_KEY = "easygest_mobile_auto";
 // the password is never stored.
 const CODE_KEY = "easygest_mobile_code";
 const EMAIL_KEY = "easygest_mobile_email";
+const UPDATE_DISMISSED_KEY = "easygest_mobile_update_dismissed";
 // A sale rung up at the counter reaches the phone within this delay, without
 // anyone touching the screen.
 const AUTO_REFRESH_MS = 8000;
@@ -252,6 +255,7 @@ export default function Mobile() {
   const [fresh, setFresh] = useState("");
   const [showNotifs, setShowNotifs] = useState(false);
   const [showDayDetails, setShowDayDetails] = useState(false);
+  const [dismissedUpdate, setDismissedUpdate] = useState(() => localStorage.getItem(UPDATE_DISMISSED_KEY) ?? "");
   const known = useRef<string>("");
   const knownReturn = useRef<string | null>(null);
   const loadRequest = useRef(0);
@@ -577,13 +581,14 @@ export default function Mobile() {
               </div>
             )}
 
-            {update?.available && (
+            {update?.available && isNewerVersion(update.latest_version, appVersion) && dismissedUpdate !== update.latest_version && (
+              <div className="flex items-center gap-1 rounded-xl bg-amber-50 shadow-sm dark:bg-amber-950">
               <button
                 onClick={() =>
                   update.download_url &&
                   window.open(update.download_url, "_blank")
                 }
-                className="flex w-full items-center gap-3 rounded-xl bg-amber-50 p-3 text-left shadow-sm dark:bg-amber-950"
+                className="flex min-w-0 flex-1 items-center gap-3 p-3 text-left"
               >
                 <DownloadCloud
                   size={22}
@@ -594,6 +599,8 @@ export default function Mobile() {
                   télécharger
                 </span>
               </button>
+              <button type="button" aria-label="Masquer la mise à jour" className="mr-2 shrink-0 rounded-lg p-2 text-amber-800 dark:text-amber-200" onClick={() => { localStorage.setItem(UPDATE_DISMISSED_KEY, update.latest_version); setDismissedUpdate(update.latest_version); }}>×</button>
+              </div>
             )}
 
             <div className="grid grid-cols-3 gap-3">
