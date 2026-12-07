@@ -14,7 +14,7 @@ from jose import JWTError, jwt
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
-from . import backup, clients, history, licensing, network as shop_network, remote_sales
+from . import auto_close, backup, clients, history, licensing, network as shop_network, remote_sales
 from .auth import ALGORITHM, SECRET_KEY, get_current_user, require_admin
 from . import lifetime
 from .database import SessionLocal, engine, get_db
@@ -288,6 +288,7 @@ def on_startup():
             print(f"Rapprochement des dettes impossible (aucune réparation validée) : {exc}")
     threading.Thread(target=_license_loop, daemon=True).start()
     threading.Thread(target=_housekeeping, daemon=True).start()
+    auto_close.start()
     if backup.IS_SQLITE:
         threading.Thread(target=backup.scheduler_loop, daemon=True).start()
 

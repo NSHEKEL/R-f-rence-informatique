@@ -8,6 +8,7 @@ from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
 import bcrypt
 from jose import JWTError, jwt
+from sqlalchemy import or_, update
 from sqlalchemy.orm import Session
 
 from .database import get_db
@@ -72,6 +73,19 @@ def create_access_token(user: User) -> str:
     return jwt.encode(claims, SECRET_KEY, algorithm=ALGORITHM)
 
 
+def record_activity(db: Session, user: User, now=None):
+    now = (now or datetime.now(timezone.utc)).replace(tzinfo=None)
+    since = now - timedelta(minutes=1)
+    if user.logged_out_at is None and user.last_activity_at is not None and user.last_activity_at.replace(tzinfo=None) > since:
+        return
+    db.execute(update(User).where(User.id == user.id, or_(
+        User.last_activity_at.is_(None), User.last_activity_at <= since,
+        User.logged_out_at.is_not(None),
+    )).values(last_activity_at=now, logged_out_at=None).execution_options(synchronize_session=False))
+    db.commit()
+    db.refresh(user)
+
+
 def get_current_user(
     token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)
 ) -> User:
@@ -96,6 +110,7 @@ def get_current_user(
         raise credentials_exception
     if not user.is_active:
         raise HTTPException(status_code=403, detail="Compte désactivé")
+    record_activity(db, user)
     return user
 
 
