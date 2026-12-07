@@ -206,6 +206,7 @@ def history(date_from: date | None = None, date_to: date | None = None, sort: Li
     from ..treasury_report import report
     permissions = set(options(db, user)["permissions"])
     try:
-        return report(snapshot(db), permissions, user.email, has_permission(db, user, "clotures_consulter"), date_from, date_to, sort)
+        return report(snapshot(db), permissions, user.email, has_permission(db, user, "clotures_consulter"), date_from, date_to, sort,
+                      funding_full_view=user.role != "vendeur")
     except ValueError as error:
         raise HTTPException(422, str(error)) from error

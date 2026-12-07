@@ -24,6 +24,7 @@ import { useAuth } from "../context/AuthContext";
 import type { AccountingSummary, CashSession, Expense } from "../types";
 import Modal from "../components/Modal";
 import AccountingPayment from "../components/AccountingPayment";
+import FundingTill from "../components/FundingTill";
 import { useSyncVersion } from "../context/SyncContext";
 
 const EXPENSE_CATEGORIES = [
@@ -55,6 +56,7 @@ export default function Comptabilite() {
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [sessions, setSessions] = useState<CashSession[]>([]);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
 
   const [addOpen, setAddOpen] = useState(false);
   const [label, setLabel] = useState("");
@@ -63,6 +65,7 @@ export default function Comptabilite() {
   const [date, setDate] = useState(today());
   const [paymentMethod, setPaymentMethod] = useState("");
   const [bankAccount, setBankAccount] = useState("");
+  const [fundingId, setFundingId] = useState<number>();
   const [saving, setSaving] = useState(false);
 
   const load = useCallback(async () => {
@@ -92,14 +95,16 @@ export default function Comptabilite() {
     setSaving(true);
     setError("");
     try {
-      await api.post("/accounting/expenses", {
+      const result = await api.post("/accounting/expenses", {
         payment_method: paymentMethod || null,
         bank_account_id: bankAccount ? Number(bankAccount) : null,
+        cash_session_id: paymentMethod === "Espèces" ? fundingId : undefined,
         label,
         category,
         amount: Number(amount) || 0,
         date: new Date(date).toISOString(),
       });
+      setNotice(result.data?.funding_warning || "");
       setAddOpen(false);
       setLabel("");
       setAmount("");
@@ -184,6 +189,7 @@ export default function Comptabilite() {
         </div>
       </div>
 
+      {notice && <p role="status" className="text-sm text-amber-700">{notice}</p>}
       {error && (
         <div className="rounded-xl bg-red-50 px-4 py-3 text-sm font-medium text-red-600">
           {error}
@@ -478,6 +484,7 @@ export default function Comptabilite() {
           </div>
           <div>
             <AccountingPayment method={paymentMethod} bank={bankAccount} onChange={(method, bank) => { setPaymentMethod(method); setBankAccount(bank); }} />
+            {paymentMethod === "Espèces" && addOpen && <FundingTill amount={Number(amount)} onChange={setFundingId} />}
             <label className="label">Date</label>
             <input
               type="date"

@@ -602,6 +602,7 @@ class Expense(Base):
     __tablename__ = "expenses"
     payment_method = Column(String, nullable=True)
     bank_account_id = Column(Integer, ForeignKey("bank_accounts.id"), nullable=True)
+    cash_session_id = Column(Integer, ForeignKey("cash_sessions.id"), nullable=True)
 
     id = Column(Integer, primary_key=True, index=True)
     label = Column(String, nullable=False)

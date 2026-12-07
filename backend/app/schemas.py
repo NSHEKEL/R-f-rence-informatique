@@ -994,6 +994,7 @@ class CashSessionDetail(CashSessionOut):
 
 
 class CashMovementCreate(BaseModel):
+    cash_session_id: Optional[int] = Field(default=None, ge=1)
     client_id: Optional[str] = Field(default=None, min_length=1, max_length=64)
     kind: Literal["movement", "correction"] = "movement"
     date: Optional[datetime] = None
@@ -1005,7 +1006,9 @@ class CashMovementCreate(BaseModel):
 
 
 class CashMovementOut(BaseModel):
+    funding_warning: str = ""
     kind: str = "movement"
+    till_label: str = ""
     payment_method: str = "Espèces"
     transfer_id: Optional[str] = None
     return_id: Optional[int] = None
@@ -1022,6 +1025,7 @@ class CashMovementOut(BaseModel):
 
 # ---------- Expenses ----------
 class ExpenseCreate(BaseModel):
+    cash_session_id: Optional[int] = Field(default=None, ge=1)
     payment_method: Optional[str] = Field(default=None, max_length=100)
     bank_account_id: Optional[int] = Field(default=None, ge=1)
     label: str
@@ -1032,6 +1036,8 @@ class ExpenseCreate(BaseModel):
 
 
 class ExpenseOut(BaseModel):
+    cash_session_id: Optional[int] = None
+    funding_warning: str = ""
     payment_method: Optional[str] = None
     bank_account_id: Optional[int] = None
     model_config = ConfigDict(from_attributes=True)

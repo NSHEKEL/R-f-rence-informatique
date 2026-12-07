@@ -9,6 +9,8 @@ from .. import remote_sales
 from ..models import Expense, Product, Sale, SaleReturn, User
 from ..permissions import require_permission
 from ..profits import unit_cost
+from ..payment_totals import payment_method
+from .cash import funding_session
 from ..schemas import (
     AccountingCategory,
     AccountingSummary,
@@ -152,10 +154,17 @@ def create_expense(
     return expense
 
 
-def _new_expense(db, payload, current_user):
+def _new_expense(db, payload, current_user, source_session=None):
     if payload.amount <= 0:
         raise HTTPException(status_code=400, detail="Montant invalide")
+    session, warning = None, ""
+    if not payload.bank_account_id and payment_method(payload.payment_method) == "Espèces":
+        if source_session is not None:
+            session = source_session
+        else:
+            session, warning = funding_session(db, current_user, payload.amount, payload.cash_session_id)
     expense = Expense(
+        cash_session_id=session.id if session else None,
         payment_method=payload.payment_method,
         bank_account_id=payload.bank_account_id,
         label=payload.label,
@@ -166,6 +175,7 @@ def _new_expense(db, payload, current_user):
         created_by_id=current_user.id,
     )
     db.add(expense)
+    expense.funding_warning = warning
     return expense
 
 

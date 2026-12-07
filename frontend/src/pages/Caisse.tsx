@@ -8,6 +8,7 @@ import { flushReceipts, receiptEntries } from "../lib/receiptQueue";
 import { durableReceiptStorage } from "../lib/receiptStorage";
 import type { CashMovement, CashSession, CashSessionDetail, ReceiptFormat } from "../types";
 import TreasuryOperations from "../components/TreasuryOperations";
+import FundingTill from "../components/FundingTill";
 import CashTicket, { type CashTicketKind } from "../components/CashTicket";
 import ZReport, { type ZReportData } from "../components/ZReport";
 import Modal from "../components/Modal";
@@ -32,7 +33,10 @@ export default function Caisse() {
   const canZ = canBalances && (canClosures || can("caisse_z"));
   const canEntry = can("caisse_operations") || can("recette_enregistrer");
   const canExit = can("caisse_operations");
+  const canFundOthers = Boolean(user && user.role !== "vendeur");
   const { today, loading: tillLoading, refresh: refreshTill, readError: tillReadError } = useTill();
+  const canReceive = Boolean(today && !today.closed_at && canEntry);
+  const canDisburse = canExit && Boolean(canFundOthers || (today && !today.closed_at));
   const { company, printing } = useCompany();
   const version = useSyncVersion();
 
@@ -40,6 +44,7 @@ export default function Caisse() {
   const [openingBalance, setOpeningBalance] = useState("0");
   const [note, setNote] = useState("");
   const [error, setError] = useState("");
+  const [fundingNotice, setFundingNotice] = useState("");
   const [saving, setSaving] = useState(false);
   const [movements, setMovements] = useState<CashMovement[]>([]);
   const [movementsStatus, setMovementsStatus] = useState<"loading" | "ready" | "unavailable">("ready");
@@ -47,6 +52,22 @@ export default function Caisse() {
   const [movementType, setMovementType] = useState<"in" | "out">("in");
   const [movementAmount, setMovementAmount] = useState("");
   const [movementReason, setMovementReason] = useState("");
+  const [fundingId, setFundingId] = useState<number>();
+  const [fundingRevision, setFundingRevision] = useState(0);
+  const movementOperation = movementType === "in"
+    ? (canReceive ? "in" : canDisburse ? "out" : undefined)
+    : (canDisburse ? "out" : canReceive ? "in" : undefined);
+
+  useEffect(() => {
+    if (!canReceive && !canDisburse) {
+      setMovementType("in");
+      setMovementAmount("");
+      setMovementReason("");
+      setFundingId(undefined);
+      setFundingNotice("");
+    } else if (!canReceive) setMovementType("out");
+    else if (!canDisburse) setMovementType("in");
+  }, [canReceive, canDisburse]);
 
   const [closeOpen, setCloseOpen] = useState(false);
   const [closeSessionId, setCloseSessionId] = useState<number | null>(null);
@@ -67,17 +88,20 @@ export default function Caisse() {
     if (generation !== loadGeneration.current) return;
     setHistory(sessions.data);
     setMovements([]);
-    setMovementsStatus(session.data ? "loading" : "ready");
-    if (session.data) {
+    setMovementsStatus("loading");
       try {
-        const rows = (await api.get<CashMovement[]>(`/cash-sessions/${session.data.id}/movements`)).data;
+        const [own, recorded] = await Promise.all([
+          session.data ? api.get<CashMovement[]>(`/cash-sessions/${session.data.id}/movements`) : Promise.resolve({ data: [] }),
+          api.get<CashMovement[]>("/cash-sessions/recorded-movements", { params: { date_from: session.data?.business_day || undefined } }),
+        ]);
         if (generation !== loadGeneration.current) return;
-        setMovements(rows);
+        const rows = new Map<number, CashMovement>();
+        [...own.data, ...recorded.data].forEach((row) => rows.set(row.id, row));
+        setMovements([...rows.values()].sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id - a.id));
         setMovementsStatus("ready");
       } catch {
         if (generation === loadGeneration.current) setMovementsStatus("unavailable");
       }
-    }
   }, [canClosures, today]);
 
   useEffect(() => {
@@ -94,14 +118,19 @@ export default function Caisse() {
   );
 
   async function addMovement() {
+    if (!movementOperation || saving) return;
     setSaving(true);
     setError("");
     try {
-      await api.post("/cash-sessions/movements", {
-        type: movementType, amount: Number(movementAmount), reason: movementReason,
+      const result = await api.post("/cash-sessions/movements", {
+        type: movementOperation, amount: Number(movementAmount), reason: movementReason,
+        cash_session_id: movementOperation === "out" ? fundingId : undefined,
       });
+      setFundingNotice(result.data?.funding_warning || "");
       setMovementAmount("");
       setMovementReason("");
+      setFundingId(undefined);
+      setFundingRevision((current) => current + 1);
       await load();
       await refreshTill();
     } catch (err) {
@@ -439,21 +468,23 @@ export default function Caisse() {
         </div>
       )}
 
-      {today && <div className="card space-y-4 p-5">
+      {(today || (canFundOthers && canExit) || movements.length > 0) && <div className="card space-y-4 p-5">
         <h2 className="text-sm font-bold text-slate-900">Recettes et sorties de caisse</h2>
-        {!closed && canEntry && <form className="grid gap-3 sm:grid-cols-4" onSubmit={(e) => { e.preventDefault(); void addMovement(); }}>
-          <div><label className="label">Opération</label><select className="input" value={movementType} onChange={(e) => setMovementType(e.target.value as "in" | "out")}>
-            <option value="in">Recette</option>
-            {canExit && <option value="out">Sortie</option>}
+        {fundingNotice && <p role="status" className="text-sm text-amber-700">{fundingNotice}</p>}
+        {movementOperation && <form className="grid gap-3 sm:grid-cols-4" onSubmit={(e) => { e.preventDefault(); void addMovement(); }}>
+          <div><label className="label">Opération</label><select className="input" value={movementOperation} onChange={(e) => setMovementType(e.target.value as "in" | "out")}>
+            {canReceive && <option value="in">Recette</option>}
+            {canDisburse && <option value="out">Sortie</option>}
           </select></div>
           <div><label className="label">Montant</label><input className="input" type="number" min="0.01" step="0.01" required value={movementAmount} onChange={(e) => setMovementAmount(e.target.value)} /></div>
+          {movementOperation === "out" && <FundingTill key={fundingRevision} amount={Number(movementAmount)} onChange={setFundingId} />}
           <div><label className="label">Motif obligatoire</label><input className="input" maxLength={1000} required value={movementReason} onChange={(e) => setMovementReason(e.target.value)} /></div>
           <button className="btn-primary self-end" disabled={saving || !movementReason.trim()}>Enregistrer</button>
         </form>}
         {movementsStatus === "loading" ? <p role="status" className="py-3 text-sm text-slate-500">Chargement des mouvements…</p> : movementsStatus === "unavailable" ? <p role="alert" className="rounded-xl bg-amber-50 p-3 text-sm text-amber-900">Mouvements indisponibles sur ce poste. Reconnectez-vous pour les charger.</p> : <div className="overflow-x-auto"><table className="w-full text-sm">
-          <thead><tr className="border-b text-left"><th className="py-2">Date</th><th>Opération</th><th>Motif</th><th>Poste</th><th className="text-right">Montant</th></tr></thead>
+          <thead><tr className="border-b text-left"><th className="py-2">Date</th><th>Opération</th><th>Motif</th><th>Caisse</th><th>Poste</th><th className="text-right">Montant</th></tr></thead>
           <tbody>{movements.map((m) => <tr key={m.id} className="border-b border-slate-100">
-            <td className="py-2">{new Date(m.created_at).toLocaleString("fr-FR")}</td><td>{m.kind === "correction" ? "Correction · " : m.kind === "transfer" ? "Transfert · " : m.kind === "withdrawal" ? "Retrait bancaire · " : m.kind === "advance" ? "Avance · " : ""}{m.type === "in" ? "Entrée" : "Sortie"}</td><td>{m.reason}</td><td>{m.workstation || "—"}</td><td className="text-right">{formatXOF(m.amount)}</td>
+            <td className="py-2">{new Date(m.created_at).toLocaleString("fr-FR")}</td><td>{m.kind === "correction" ? "Correction · " : m.kind === "transfer" ? "Transfert · " : m.kind === "withdrawal" ? "Retrait bancaire · " : m.kind === "advance" ? "Avance · " : ""}{m.type === "in" ? "Entrée" : "Sortie"}</td><td>{m.reason}</td><td>{m.till_label || "—"}</td><td>{m.workstation || "—"}</td><td className="text-right">{formatXOF(m.amount)}</td>
           </tr>)}</tbody>
         </table>{movements.length === 0 && <p className="py-3 text-sm text-slate-500">Aucun mouvement de caisse.</p>}</div>}
       </div>}
