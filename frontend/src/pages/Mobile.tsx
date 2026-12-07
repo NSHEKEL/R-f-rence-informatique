@@ -30,6 +30,8 @@ import { mobilePeriod } from "../lib/mobilePeriod";
 import type { MobilePreset } from "../lib/mobilePeriod";
 import TreasuryOperations from "../components/TreasuryOperations";
 import type { TreasuryAction } from "../lib/treasuryOperation";
+import { version as appVersion } from "../../package.json";
+import { isNewerVersion } from "../lib/mobileUpdate";
 
 /**
  * Consultation of the shop from a phone, wherever it is.
@@ -153,6 +155,7 @@ const AUTO_KEY = "easygest_mobile_auto";
 // the password is never stored.
 const CODE_KEY = "easygest_mobile_code";
 const EMAIL_KEY = "easygest_mobile_email";
+const UPDATE_DISMISSED_KEY = "easygest_mobile_update_dismissed";
 // A sale rung up at the counter reaches the phone within this delay, without
 // anyone touching the screen.
 const AUTO_REFRESH_MS = 8000;
@@ -162,11 +165,11 @@ function money(value: number): string {
   return new Intl.NumberFormat("fr-FR").format(Math.round(value || 0));
 }
 
-function CashDetails({ details }: { details?: Record<string, number | null> }) {
+function CashDetails({ details, view = "all" }: { details?: Record<string, number | null>; view?: "all" | "sales" | "other" }) {
   if (!details) return null;
   const labels = { cash_sales: "Ventes espèces", mobile_money_sales: "Ventes Mobile Money", other_sales: "Autres modes",
     expenses_total: "Dépenses", refunds_total: "Retours / remboursements", entries_total: "Apports", exits_total: "Retraits / remises déjà effectuées" };
-  return <div className="text-xs text-slate-600 dark:text-slate-300">{Object.entries(labels).map(([key, label]) => <p key={key}>{label} : {details[key] == null ? "—" : money(details[key])}</p>)}{Boolean(details.mobile_money_to_cash) && <p>Mobile Money converti en espèces</p>}</div>;
+  return <div className="text-xs text-slate-600 dark:text-slate-300">{Object.entries(labels).filter(([key]) => view === "all" || ((key === "cash_sales" || key === "mobile_money_sales") === (view === "sales"))).map(([key, label]) => <p key={key}>{label} : {details[key] == null ? "—" : money(details[key])}</p>)}{view !== "sales" && Boolean(details.mobile_money_to_cash) && <p>Mobile Money converti en espèces</p>}</div>;
 }
 
 function initials(value: string): string {
@@ -251,6 +254,8 @@ export default function Mobile() {
   );
   const [fresh, setFresh] = useState("");
   const [showNotifs, setShowNotifs] = useState(false);
+  const [showDayDetails, setShowDayDetails] = useState(false);
+  const [dismissedUpdate, setDismissedUpdate] = useState(() => localStorage.getItem(UPDATE_DISMISSED_KEY) ?? "");
   const known = useRef<string>("");
   const knownReturn = useRef<string | null>(null);
   const loadRequest = useRef(0);
@@ -547,13 +552,43 @@ export default function Mobile() {
               <ChevronRight size={20} className="shrink-0 text-slate-400" />
             </button>
 
-            {update?.available && (
+            {summary && (
+              <div className="grid grid-cols-2 gap-3">
+                <div className="rounded-xl bg-white p-3 shadow-sm dark:bg-slate-900">
+                  <p className="text-xs text-slate-500 dark:text-slate-400">Aujourd'hui</p>
+                  <p className="text-lg font-semibold">{money(summary.today_total)}</p>
+                  <p className="text-xs text-slate-400">{summary.today_count} vente(s) · Net après retours</p>
+                  <p className="text-xs text-red-700 dark:text-red-300">Retours : −{money(summary.today_returns_total ?? 0)} ({summary.today_returns_count ?? 0})</p>
+                  <CashDetails details={summary.today_cash_detail} view="sales" />
+                  <div id="mobile-day-details" hidden={!showDayDetails}>
+                    <CashDetails details={summary.today_cash_detail} view="other" />
+                    <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">Solde physique attendu avant remise : {summary.today_expected_cash == null ? "non disponible (synchronisation / droits)" : money(summary.today_expected_cash)} · remis au patron : {summary.today_remitted_cash == null ? "—" : money(summary.today_remitted_cash)} · restant en caisse : {summary.today_remaining_cash == null ? "—" : money(summary.today_remaining_cash)}</p>
+                  </div>
+                  <button type="button" aria-expanded={showDayDetails} aria-controls="mobile-day-details" className="mt-2 text-xs font-medium text-brand-600 dark:text-brand-300" onClick={() => setShowDayDetails((value) => !value)}>{showDayDetails ? "Afficher moins" : "Afficher plus"}</button>
+                </div>
+                <div className="rounded-xl bg-white p-3 shadow-sm dark:bg-slate-900">
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Ce mois
+                  </p>
+                  <p className="text-lg font-semibold">
+                    {money(summary.month_total)}
+                  </p>
+                  <p className="text-xs text-slate-400">
+                    {summary.month_count} vente(s) · Net après retours
+                  </p>
+                  <p className="text-xs text-red-700 dark:text-red-300">Retours : −{money(summary.month_returns_total ?? 0)} ({summary.month_returns_count ?? 0})</p>
+                </div>
+              </div>
+            )}
+
+            {update?.available && isNewerVersion(update.latest_version, appVersion) && dismissedUpdate !== update.latest_version && (
+              <div className="flex items-center gap-1 rounded-xl bg-amber-50 shadow-sm dark:bg-amber-950">
               <button
                 onClick={() =>
                   update.download_url &&
                   window.open(update.download_url, "_blank")
                 }
-                className="flex w-full items-center gap-3 rounded-xl bg-amber-50 p-3 text-left shadow-sm dark:bg-amber-950"
+                className="flex min-w-0 flex-1 items-center gap-3 p-3 text-left"
               >
                 <DownloadCloud
                   size={22}
@@ -564,6 +599,8 @@ export default function Mobile() {
                   télécharger
                 </span>
               </button>
+              <button type="button" aria-label="Masquer la mise à jour" className="mr-2 shrink-0 rounded-lg p-2 text-amber-800 dark:text-amber-200" onClick={() => { localStorage.setItem(UPDATE_DISMISSED_KEY, update.latest_version); setDismissedUpdate(update.latest_version); }}>×</button>
+              </div>
             )}
 
             <div className="grid grid-cols-3 gap-3">
@@ -728,36 +765,6 @@ export default function Mobile() {
               </div>
             </div>
 
-            {summary && (
-              <div className="grid grid-cols-2 gap-3">
-                <div className="rounded-xl bg-white p-3 shadow-sm dark:bg-slate-900">
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Aujourd'hui
-                  </p>
-                  <p className="text-lg font-semibold">
-                    {money(summary.today_total)}
-                  </p>
-                  <p className="text-xs text-slate-400">
-                    {summary.today_count} vente(s) · Net après retours
-                  </p>
-                  <p className="text-xs text-red-700 dark:text-red-300">Retours : −{money(summary.today_returns_total ?? 0)} ({summary.today_returns_count ?? 0})</p>
-                  <CashDetails details={summary.today_cash_detail} />
-                  <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">Solde physique attendu avant remise : {summary.today_expected_cash == null ? "non disponible (synchronisation / droits)" : money(summary.today_expected_cash)} · remis au patron : {summary.today_remitted_cash == null ? "—" : money(summary.today_remitted_cash)} · restant en caisse : {summary.today_remaining_cash == null ? "—" : money(summary.today_remaining_cash)}</p>
-                </div>
-                <div className="rounded-xl bg-white p-3 shadow-sm dark:bg-slate-900">
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Ce mois
-                  </p>
-                  <p className="text-lg font-semibold">
-                    {money(summary.month_total)}
-                  </p>
-                  <p className="text-xs text-slate-400">
-                    {summary.month_count} vente(s) · Net après retours
-                  </p>
-                  <p className="text-xs text-red-700 dark:text-red-300">Retours : −{money(summary.month_returns_total ?? 0)} ({summary.month_returns_count ?? 0})</p>
-                </div>
-              </div>
-            )}
           </div>
         )}
 

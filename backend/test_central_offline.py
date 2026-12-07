@@ -5,6 +5,7 @@ import threading
 import time
 import unittest
 import uuid
+from datetime import datetime, timedelta, timezone
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
@@ -27,6 +28,30 @@ from types import SimpleNamespace
 
 
 class CentralOfflineTests(unittest.TestCase):
+    def test_mobile_update_uses_highest_recent_version_and_falls_back_to_all(self):
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        client = self.db.get(Client, self.installation.client_id)
+        self.installation.version = "2.18.9"
+        self.installation.last_seen = now
+        recent = Installation(client_id=client.id, uid="recent-version", token="test", version="v2.18.65", last_seen=now - timedelta(days=20))
+        stale = Installation(client_id=client.id, uid="stale-version", token="test", version="99.0.0", last_seen=now - timedelta(days=31))
+        other = Client(company="Other client")
+        self.db.add(other)
+        self.db.flush()
+        self.db.add_all([recent, stale, Installation(client_id=other.id, uid="other-version", token="test", version="999.0.0", last_seen=now)])
+        self.db.commit()
+        with patch.object(mobile.updater, "latest_release", return_value=SimpleNamespace(version="v2.18.65", notes="")), patch.object(mobile.updater, "asset_url_exists", return_value=True):
+            status = mobile.mobile_update((None, client), self.db)
+            self.assertEqual(status.current_version, "v2.18.65")
+            self.assertFalse(status.available)
+            recent.last_seen = self.installation.last_seen = now - timedelta(days=31)
+            self.db.commit()
+            self.assertEqual(mobile.mobile_update((None, client), self.db).current_version, "99.0.0")
+            stale.last_seen = now
+            stale.version = ""
+            self.db.commit()
+            self.assertEqual(mobile.mobile_update((None, client), self.db).current_version, "")
+
     def test_concurrent_upload_and_exclusion_serialize_both_commit_orders(self):
         token = self.delegate().json()["token"]
         client_id, installation_uid = self.installation.client_id, self.installation.uid
