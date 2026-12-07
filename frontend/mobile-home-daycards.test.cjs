@@ -10,13 +10,13 @@ function load(name) {
   vm.runInNewContext(ts.transpileModule(readFileSync(`${__dirname}/src/lib/${name}.ts`, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText, { exports, Date });
   return exports;
 }
-function mount(summary, error = '', update = null, dismissed = null) {
+function mount(summary, error = '', update = null, dismissed = null, { tab = 'accueil', returns = false } = {}) {
   let slot = 0;
   const state = [];
   const exports = {};
   const hooks = { ...React, useEffect() {}, useCallback: fn => fn, useRef: value => ({ current: value }), useState(initial) {
     const index = slot++;
-    if (!(index in state)) state[index] = index === 9 ? summary : index === 4 ? error : index === 18 ? update : typeof initial === 'function' ? initial() : initial;
+    if (!(index in state)) state[index] = index === 9 ? summary : index === 4 ? error : index === 18 ? update : index === 20 ? { tab, opened: '' } : index === 8 ? returns : typeof initial === 'function' ? initial() : initial;
     return [state[index], update => { state[index] = typeof update === 'function' ? update(state[index]) : update; }];
   } };
   vm.runInNewContext(ts.transpileModule(readFileSync(`${__dirname}/src/pages/Mobile.tsx`, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText, {
@@ -38,6 +38,7 @@ function mount(summary, error = '', update = null, dismissed = null) {
 function find(node, predicate) {
   if (Array.isArray(node)) return node.map(child => find(child, predicate)).find(Boolean);
   if (!node?.props) return undefined;
+  if (typeof node.type === 'function' && node.type.name === 'SummaryCards') return find(node.type(node.props), predicate);
   return predicate(node) ? node : find(node.props.children, predicate);
 }
 test('home day cards precede shortcuts and toggle only extra day details', () => {
@@ -63,6 +64,33 @@ test('home day cards handle absent data and unavailable financial details', () =
   const tree = mount({ today_total: 0, today_count: 0, month_total: 0, month_count: 0 })();
   assert.ok(renderToStaticMarkup(tree).includes('non disponible (synchronisation / droits)'));
 });
+for (const returns of [false, true]) {
+  test(`${returns ? 'returns' : 'sales'} uses the shared collapsed day cards and preserves all expanded details`, () => {
+    const location = { tab: 'ventes', returns };
+    const summary = { today_total: 100, today_count: 2, month_total: 1000, month_count: 20, today_returns_total: 5, today_returns_count: 1, today_expected_cash: 75, today_remitted_cash: 25, today_remaining_cash: 50,
+      today_cash_detail: { cash_sales: 60, mobile_money_sales: 40, other_sales: 0, expenses_total: 10, refunds_total: 5, entries_total: 8, exits_total: 25, mobile_money_to_cash: 1 } };
+    const render = mount(summary, '', null, null, location);
+    let tree = render();
+    const html = renderToStaticMarkup(tree);
+    const visible = html.split('id="mobile-day-details"')[0];
+    assert.ok(visible.includes('Ventes espèces'));
+    assert.ok(visible.includes('Ventes Mobile Money'));
+    assert.ok(visible.includes('Net après retours'));
+    assert.ok(!visible.includes('Autres modes'));
+    assert.equal(find(tree, node => node.props.id === 'mobile-day-details').props.hidden, true);
+    find(tree, node => node.props['aria-controls'] === 'mobile-day-details').props.onClick();
+    tree = render();
+    assert.equal(find(tree, node => node.props.id === 'mobile-day-details').props.hidden, false);
+    const expanded = renderToStaticMarkup(tree);
+    for (const label of ['Autres modes', 'Dépenses', 'Retours / remboursements', 'Apports', 'Retraits / remises', 'Mobile Money converti', 'Solde physique attendu', 'remis au patron', 'restant en caisse', 'Afficher moins']) assert.ok(expanded.includes(label), label);
+    find(tree, node => node.props['aria-controls'] === 'mobile-day-details').props.onClick();
+    assert.equal(find(render(), node => node.props.id === 'mobile-day-details').props.hidden, true);
+    assert.ok(!renderToStaticMarkup(mount(null, 'Connexion indisponible', null, null, location)()).includes('Afficher plus'));
+    const unavailable = mount({ today_total: 0, today_count: 0, month_total: 0, month_count: 0 }, '', null, null, location)();
+    assert.equal(find(unavailable, node => node.props.id === 'mobile-day-details').props.hidden, true);
+    assert.ok(renderToStaticMarkup(unavailable).includes('non disponible (synchronisation / droits)'));
+  });
+}
 test('mobile update banner compares the frontend build and dismisses only its release', () => {
   const { version } = require('./package.json');
   const same = { available: true, latest_version: version, current_version: '2.18.19' };
