@@ -151,7 +151,13 @@ def recorded_movements(date_from: date | None = None, date_to: date | None = Non
         CashMovement.created_at >= datetime.combine(start, time.min, tzinfo=timezone.utc),
         CashMovement.created_at <= datetime.combine(end, time.max, tzinfo=timezone.utc)
     ).order_by(CashMovement.created_at.desc(), CashMovement.id.desc()).all()
-    result = [CashMovementOut.model_validate(row) for row in rows]
+    names = {row.id: (row.opened_by.name if row.opened_by else f"Caisse #{row.id}")
+             for row in db.query(CashSession).filter(CashSession.id.in_({row.session_id for row in rows})).all()} if rows else {}
+    result = []
+    for row in rows:
+        out = CashMovementOut.model_validate(row)
+        out.till_label = names.get(row.session_id, "")
+        result.append(out)
     if not has_permission(db, user, "soldes_consulter"):
         for row in result:
             row.amount = None
@@ -404,7 +410,13 @@ def list_movements(session_id: int, db: Session = Depends(get_db), user: User = 
     if session.opened_by_id != user.id and not has_permission(db, user, "clotures_consulter"):
         raise HTTPException(status_code=403, detail="Session d'un autre caissier")
     rows = db.query(CashMovement).filter(CashMovement.session_id == session_id).order_by(CashMovement.created_at.desc()).all()
-    result = [CashMovementOut.model_validate(row) for row in rows]
+    names = {row.id: (row.opened_by.name if row.opened_by else f"Caisse #{row.id}")
+             for row in db.query(CashSession).filter(CashSession.id.in_({row.session_id for row in rows})).all()} if rows else {}
+    result = []
+    for row in rows:
+        out = CashMovementOut.model_validate(row)
+        out.till_label = names.get(row.session_id, "")
+        result.append(out)
     if not has_permission(db, user, "soldes_consulter"):
         for row in result:
             row.amount = None

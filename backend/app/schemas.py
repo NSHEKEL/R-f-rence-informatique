@@ -1008,6 +1008,7 @@ class CashMovementCreate(BaseModel):
 class CashMovementOut(BaseModel):
     funding_warning: str = ""
     kind: str = "movement"
+    till_label: str = ""
     payment_method: str = "Espèces"
     transfer_id: Optional[str] = None
     return_id: Optional[int] = None

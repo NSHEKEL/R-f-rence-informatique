@@ -482,9 +482,9 @@ export default function Caisse() {
           <button className="btn-primary self-end" disabled={saving || !movementReason.trim()}>Enregistrer</button>
         </form>}
         {movementsStatus === "loading" ? <p role="status" className="py-3 text-sm text-slate-500">Chargement des mouvements…</p> : movementsStatus === "unavailable" ? <p role="alert" className="rounded-xl bg-amber-50 p-3 text-sm text-amber-900">Mouvements indisponibles sur ce poste. Reconnectez-vous pour les charger.</p> : <div className="overflow-x-auto"><table className="w-full text-sm">
-          <thead><tr className="border-b text-left"><th className="py-2">Date</th><th>Opération</th><th>Motif</th><th>Poste</th><th className="text-right">Montant</th></tr></thead>
+          <thead><tr className="border-b text-left"><th className="py-2">Date</th><th>Opération</th><th>Motif</th><th>Caisse</th><th>Poste</th><th className="text-right">Montant</th></tr></thead>
           <tbody>{movements.map((m) => <tr key={m.id} className="border-b border-slate-100">
-            <td className="py-2">{new Date(m.created_at).toLocaleString("fr-FR")}</td><td>{m.kind === "correction" ? "Correction · " : m.kind === "transfer" ? "Transfert · " : m.kind === "withdrawal" ? "Retrait bancaire · " : m.kind === "advance" ? "Avance · " : ""}{m.type === "in" ? "Entrée" : "Sortie"}</td><td>{m.reason}</td><td>{m.workstation || "—"}</td><td className="text-right">{formatXOF(m.amount)}</td>
+            <td className="py-2">{new Date(m.created_at).toLocaleString("fr-FR")}</td><td>{m.kind === "correction" ? "Correction · " : m.kind === "transfer" ? "Transfert · " : m.kind === "withdrawal" ? "Retrait bancaire · " : m.kind === "advance" ? "Avance · " : ""}{m.type === "in" ? "Entrée" : "Sortie"}</td><td>{m.reason}</td><td>{m.till_label || "—"}</td><td>{m.workstation || "—"}</td><td className="text-right">{formatXOF(m.amount)}</td>
           </tr>)}</tbody>
         </table>{movements.length === 0 && <p className="py-3 text-sm text-slate-500">Aucun mouvement de caisse.</p>}</div>}
       </div>}
