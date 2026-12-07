@@ -8,6 +8,7 @@ import { flushReceipts, receiptEntries } from "../lib/receiptQueue";
 import { durableReceiptStorage } from "../lib/receiptStorage";
 import type { CashMovement, CashSession, CashSessionDetail, ReceiptFormat } from "../types";
 import TreasuryOperations from "../components/TreasuryOperations";
+import FundingTill from "../components/FundingTill";
 import CashTicket, { type CashTicketKind } from "../components/CashTicket";
 import ZReport, { type ZReportData } from "../components/ZReport";
 import Modal from "../components/Modal";
@@ -32,6 +33,7 @@ export default function Caisse() {
   const canZ = canBalances && (canClosures || can("caisse_z"));
   const canEntry = can("caisse_operations") || can("recette_enregistrer");
   const canExit = can("caisse_operations");
+  const canFundOthers = Boolean(user && user.role !== "vendeur");
   const { today, loading: tillLoading, refresh: refreshTill, readError: tillReadError } = useTill();
   const { company, printing } = useCompany();
   const version = useSyncVersion();
@@ -40,6 +42,7 @@ export default function Caisse() {
   const [openingBalance, setOpeningBalance] = useState("0");
   const [note, setNote] = useState("");
   const [error, setError] = useState("");
+  const [fundingNotice, setFundingNotice] = useState("");
   const [saving, setSaving] = useState(false);
   const [movements, setMovements] = useState<CashMovement[]>([]);
   const [movementsStatus, setMovementsStatus] = useState<"loading" | "ready" | "unavailable">("ready");
@@ -47,6 +50,11 @@ export default function Caisse() {
   const [movementType, setMovementType] = useState<"in" | "out">("in");
   const [movementAmount, setMovementAmount] = useState("");
   const [movementReason, setMovementReason] = useState("");
+  const [fundingId, setFundingId] = useState<number>();
+
+  useEffect(() => {
+    if (canFundOthers && canExit && (!today || today.closed_at)) setMovementType("out");
+  }, [canFundOthers, canExit, today]);
 
   const [closeOpen, setCloseOpen] = useState(false);
   const [closeSessionId, setCloseSessionId] = useState<number | null>(null);
@@ -97,9 +105,11 @@ export default function Caisse() {
     setSaving(true);
     setError("");
     try {
-      await api.post("/cash-sessions/movements", {
+      const result = await api.post("/cash-sessions/movements", {
         type: movementType, amount: Number(movementAmount), reason: movementReason,
+        cash_session_id: movementType === "out" ? fundingId : undefined,
       });
+      setFundingNotice(result.data?.funding_warning || "");
       setMovementAmount("");
       setMovementReason("");
       await load();
@@ -439,14 +449,16 @@ export default function Caisse() {
         </div>
       )}
 
-      {today && <div className="card space-y-4 p-5">
+      {(today || (canFundOthers && canExit)) && <div className="card space-y-4 p-5">
         <h2 className="text-sm font-bold text-slate-900">Recettes et sorties de caisse</h2>
-        {!closed && canEntry && <form className="grid gap-3 sm:grid-cols-4" onSubmit={(e) => { e.preventDefault(); void addMovement(); }}>
+        {fundingNotice && <p role="status" className="text-sm text-amber-700">{fundingNotice}</p>}
+        {((today && !closed) || canFundOthers) && canEntry && <form className="grid gap-3 sm:grid-cols-4" onSubmit={(e) => { e.preventDefault(); void addMovement(); }}>
           <div><label className="label">Opération</label><select className="input" value={movementType} onChange={(e) => setMovementType(e.target.value as "in" | "out")}>
-            <option value="in">Recette</option>
+            {today && !closed && <option value="in">Recette</option>}
             {canExit && <option value="out">Sortie</option>}
           </select></div>
           <div><label className="label">Montant</label><input className="input" type="number" min="0.01" step="0.01" required value={movementAmount} onChange={(e) => setMovementAmount(e.target.value)} /></div>
+          {movementType === "out" && <FundingTill amount={Number(movementAmount)} onChange={setFundingId} />}
           <div><label className="label">Motif obligatoire</label><input className="input" maxLength={1000} required value={movementReason} onChange={(e) => setMovementReason(e.target.value)} /></div>
           <button className="btn-primary self-end" disabled={saving || !movementReason.trim()}>Enregistrer</button>
         </form>}

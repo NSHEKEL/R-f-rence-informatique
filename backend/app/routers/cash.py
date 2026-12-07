@@ -93,6 +93,53 @@ def day_session(db: Session, user: User) -> CashSession | None:
     )
 
 
+def funding_options(db, user):
+    query = db.query(CashSession).filter(CashSession.closed_at.is_(None))
+    if user.role == "vendeur":
+        query = query.filter(CashSession.opened_by_id == user.id)
+    sessions = sorted(query.all(), key=lambda row: (-session_amounts(db, row).expected_cash, row.id))
+    balances = has_permission(db, user, "soldes_consulter")
+    return {"funding_sessions": [{"id": row.id, "label": row.opened_by.name if row.opened_by else str(row.id),
+             "expected_cash": session_amounts(db, row).expected_cash if balances else None} for row in sessions],
+            "recommended_funding_id": sessions[0].id if sessions else None}
+
+
+def funding_session(db, user, amount, requested=None):
+    if db.query(CashSession.id).filter(CashSession.closed_at.is_(None)).first() is None:
+        return None, ""
+    if user.role == "vendeur":
+        session = lock_current_session(db, user)
+        if requested is not None and (session is None or requested != session.id):
+            raise HTTPException(403, "Cette caisse n'est pas votre caisse ouverte")
+    else:
+        query = db.query(CashSession).filter(CashSession.closed_at.is_(None))
+        if requested is not None:
+            query = query.filter(CashSession.id == requested)
+        ids = [row.id for row in query.order_by(CashSession.id).all()]
+        candidates = []
+        for session_id in ids:
+            locked = db.execute(update(CashSession).where(CashSession.id == session_id,
+                CashSession.closed_at.is_(None)).values(note=CashSession.note))
+            if locked.rowcount:
+                row = db.get(CashSession, session_id)
+                db.refresh(row)
+                candidates.append(row)
+        session = max(candidates, key=lambda row: (session_amounts(db, row).expected_cash, -row.id), default=None)
+        if requested is not None and session is None:
+            raise HTTPException(409, "La caisse choisie n'est plus ouverte : actualisez le choix")
+    warning = ""
+    if session is not None and session_amounts(db, session).expected_cash < amount:
+        warning = f"Solde insuffisant dans la caisse #{session.id} : opération enregistrée sans blocage."
+    return session, warning
+
+
+@router.get("/funding-options")
+def get_funding_options(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    if not (has_permission(db, user, "caisse_operations") or has_permission(db, user, "depenses_gerer")):
+        raise HTTPException(403, "Droit insuffisant")
+    return funding_options(db, user)
+
+
 def require_open_till(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
@@ -433,10 +480,15 @@ def new_movement(db, payload, user, workstation=""):
         previous = db.query(CashMovement).filter_by(client_id=payload.client_id).first()
         if previous:
             if (previous.user_id != user.id or previous.type != payload.type or previous.amount != payload.amount
-                    or previous.reason != payload.reason.strip() or previous.kind != payload.kind):
+                    or previous.reason != payload.reason.strip() or previous.kind != payload.kind
+                    or (payload.cash_session_id is not None and previous.session_id != payload.cash_session_id)):
                 raise HTTPException(409, "Identifiant déjà utilisé pour une autre opération")
             return previous
-    session = lock_current_session(db, user)
+    warning = ""
+    if payload.type == "out" and payload.kind == "movement" and payload.return_id is None:
+        session, warning = funding_session(db, user, payload.amount, payload.cash_session_id)
+    else:
+        session = lock_current_session(db, user)
     if session is None:
         raise HTTPException(status_code=400, detail="Ouvrez votre caisse avant une opération")
     if payload.return_id is not None:
@@ -454,6 +506,7 @@ def new_movement(db, payload, user, workstation=""):
                        workstation=workstation)
     db.add(row)
     db.flush()
+    row.funding_warning = warning
     return row
 
 
@@ -622,9 +675,12 @@ def session_amounts(db: Session, session: CashSession) -> CashSessionZ:
     expenses = (
         db.query(Expense)
         .filter(
-            Expense.date >= opened_at,
-            Expense.date <= closed_at,
-            Expense.created_by_id == session.opened_by_id,
+            or_(Expense.cash_session_id == session.id, and_(
+                Expense.cash_session_id.is_(None),
+                Expense.date >= opened_at,
+                Expense.date <= closed_at,
+                Expense.created_by_id == session.opened_by_id,
+            )),
         )
         .all()
     )

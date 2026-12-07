@@ -210,7 +210,7 @@ def _attempt(db, event_id, claims, admin=None, regularize=False):
                 _permission(db, user, claims, "depenses_gerer")
                 from .routers.accounting import _new_expense
                 data = ExpenseCreate.model_validate({**payload, "date": datetime.now(timezone.utc) if regularized else occurred})
-                expense = _new_expense(db, data, user)
+                expense = _new_expense(db, data, user, source_session=session)
                 db.flush()
                 result = {"expense_id": expense.id, "cash_session_id": session.id}
             elif row.kind == "close":
