@@ -2,6 +2,7 @@ import { apiErrorMessage } from "../lib/apiErrors";
 import { useEffect, useState } from "react";
 import { LifeBuoy, Mail, MessageCircle, Send } from "lucide-react";
 import api from "../api/client";
+import { whatsappNumber } from "../lib/whatsapp";
 import { useCompany } from "../context/CompanyContext";
 import { useAuth } from "../context/AuthContext";
 
@@ -43,8 +44,7 @@ export default function Assistance() {
       .catch(() => setContact({ whatsapp: "0710069059", email: "" }));
   }, []);
 
-  const digits = (contact.whatsapp || "").replace(/\D/g, "");
-  const waNumber = digits.startsWith("225") ? digits : `225${digits.replace(/^0+/, "")}`;
+  const waNumber = whatsappNumber(contact.whatsapp || "0710069059");
   const waText = encodeURIComponent(
     "Bonjour, je vous contacte depuis EasyGest pour obtenir de l'assistance. Voici mon problème :"
   );
