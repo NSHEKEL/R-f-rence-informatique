@@ -35,6 +35,8 @@ export default function Caisse() {
   const canExit = can("caisse_operations");
   const canFundOthers = Boolean(user && user.role !== "vendeur");
   const { today, loading: tillLoading, refresh: refreshTill, readError: tillReadError } = useTill();
+  const canReceive = Boolean(today && !today.closed_at && canEntry);
+  const canDisburse = canExit && Boolean(canFundOthers || (today && !today.closed_at));
   const { company, printing } = useCompany();
   const version = useSyncVersion();
 
@@ -52,10 +54,20 @@ export default function Caisse() {
   const [movementReason, setMovementReason] = useState("");
   const [fundingId, setFundingId] = useState<number>();
   const [fundingRevision, setFundingRevision] = useState(0);
+  const movementOperation = movementType === "in"
+    ? (canReceive ? "in" : canDisburse ? "out" : undefined)
+    : (canDisburse ? "out" : canReceive ? "in" : undefined);
 
   useEffect(() => {
-    if (canFundOthers && canExit && (!today || today.closed_at)) setMovementType("out");
-  }, [canFundOthers, canExit, today]);
+    if (!canReceive && !canDisburse) {
+      setMovementType("in");
+      setMovementAmount("");
+      setMovementReason("");
+      setFundingId(undefined);
+      setFundingNotice("");
+    } else if (!canReceive) setMovementType("out");
+    else if (!canDisburse) setMovementType("in");
+  }, [canReceive, canDisburse]);
 
   const [closeOpen, setCloseOpen] = useState(false);
   const [closeSessionId, setCloseSessionId] = useState<number | null>(null);
@@ -106,12 +118,13 @@ export default function Caisse() {
   );
 
   async function addMovement() {
+    if (!movementOperation || saving) return;
     setSaving(true);
     setError("");
     try {
       const result = await api.post("/cash-sessions/movements", {
-        type: movementType, amount: Number(movementAmount), reason: movementReason,
-        cash_session_id: movementType === "out" ? fundingId : undefined,
+        type: movementOperation, amount: Number(movementAmount), reason: movementReason,
+        cash_session_id: movementOperation === "out" ? fundingId : undefined,
       });
       setFundingNotice(result.data?.funding_warning || "");
       setMovementAmount("");
@@ -458,13 +471,13 @@ export default function Caisse() {
       {(today || (canFundOthers && canExit) || movements.length > 0) && <div className="card space-y-4 p-5">
         <h2 className="text-sm font-bold text-slate-900">Recettes et sorties de caisse</h2>
         {fundingNotice && <p role="status" className="text-sm text-amber-700">{fundingNotice}</p>}
-        {((today && !closed) || canFundOthers) && canEntry && <form className="grid gap-3 sm:grid-cols-4" onSubmit={(e) => { e.preventDefault(); void addMovement(); }}>
-          <div><label className="label">Opération</label><select className="input" value={movementType} onChange={(e) => setMovementType(e.target.value as "in" | "out")}>
-            {today && !closed && <option value="in">Recette</option>}
-            {canExit && <option value="out">Sortie</option>}
+        {movementOperation && <form className="grid gap-3 sm:grid-cols-4" onSubmit={(e) => { e.preventDefault(); void addMovement(); }}>
+          <div><label className="label">Opération</label><select className="input" value={movementOperation} onChange={(e) => setMovementType(e.target.value as "in" | "out")}>
+            {canReceive && <option value="in">Recette</option>}
+            {canDisburse && <option value="out">Sortie</option>}
           </select></div>
           <div><label className="label">Montant</label><input className="input" type="number" min="0.01" step="0.01" required value={movementAmount} onChange={(e) => setMovementAmount(e.target.value)} /></div>
-          {movementType === "out" && <FundingTill key={fundingRevision} amount={Number(movementAmount)} onChange={setFundingId} />}
+          {movementOperation === "out" && <FundingTill key={fundingRevision} amount={Number(movementAmount)} onChange={setFundingId} />}
           <div><label className="label">Motif obligatoire</label><input className="input" maxLength={1000} required value={movementReason} onChange={(e) => setMovementReason(e.target.value)} /></div>
           <button className="btn-primary self-end" disabled={saving || !movementReason.trim()}>Enregistrer</button>
         </form>}

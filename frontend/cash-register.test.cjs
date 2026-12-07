@@ -38,6 +38,7 @@ test("Ma caisse renders a previous-day open session with closing available", asy
   let index = 0;
   let effect;
   let allowClose = true;
+  let receiptsOnly = false;
   let session = { id: 17, business_day: '2026-11-07', opened_at: '2026-11-07T08:00:00Z', closed_at: null, sales: [] };
   let failMovements = false;
   const own = { id: 1, created_at: '2026-11-07T08:30:00Z', type: 'out', reason: 'Own movement', amount: 10 };
@@ -72,7 +73,7 @@ test("Ma caisse renders a previous-day open session with closing available", asy
     react: hooks,
     'react-router-dom': { Link: ({ to, children }) => React.createElement('a', { href: to }, children) },
     '../api/client': { default: api, formatXOF: (value) => String(value ?? 0) },
-    '../context/AuthContext': { useAuth: () => ({ user: { name: 'Admin' }, isAdmin: true, can: (key) => key === 'caisse_fermer' ? allowClose : true }) },
+    '../context/AuthContext': { useAuth: () => ({ user: { name: 'Admin' }, isAdmin: true, can: (key) => receiptsOnly ? key === 'recette_enregistrer' : key === 'caisse_fermer' ? allowClose : true }) },
     '../context/TillContext': { useTill: () => ({ today: session, refresh: async () => {} }) },
     '../context/CompanyContext': { useCompany: () => ({ company: {}, printing: { receipt: { width: '80mm' } } }) },
     '../context/SyncContext': { useSyncVersion: () => 0 },
@@ -101,6 +102,15 @@ test("Ma caisse renders a previous-day open session with closing available", asy
   failMovements = true;
   effect(); await new Promise(setImmediate);
   assert.match(render(), /Mouvements indisponibles/);
+  receiptsOnly = true;
+  session = { id: 17, business_day: '2026-11-07', opened_at: '2026-11-07T08:00:00Z', closed_at: null, sales: [] };
+  assert.match(render(), /Motif obligatoire/);
+  assert.match(render(), /value="in">Recette/);
+  session = { ...session, closed_at: '2026-11-07T23:00:00Z' };
+  assert.doesNotMatch(render(), /Motif obligatoire|value="in">Recette/);
+  receiptsOnly = false;
+  assert.match(render(), /value="out">Sortie/);
+  assert.doesNotMatch(render(), /value="in">Recette/);
 });
 
 test("Android and desktop expense cards retain real labels and all available metadata", () => {
