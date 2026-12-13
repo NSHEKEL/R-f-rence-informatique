@@ -490,7 +490,7 @@ export default function Caisse() {
       </div>}
 
       {today && <CashProductMovements session={today} history={history} version={version} />}
-      {today && <TreasuryOperations actions={["correction_in", "correction_out", "transfer_create"]} onApplied={async () => { await refreshTill(); await load(); }} />}
+      {(today || canFundOthers) && <TreasuryOperations actions={today ? ["expense_create", "correction_in", "correction_out", "transfer_create"] : ["expense_create"]} onApplied={async () => { await refreshTill(); await load(); }} />}
 
       {canClosures && <div className="card p-5">
         <h2 className="mb-3 text-sm font-bold text-slate-900">

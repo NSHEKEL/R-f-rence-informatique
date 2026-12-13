@@ -160,7 +160,7 @@ const UPDATE_DISMISSED_KEY = "easygest_mobile_update_dismissed";
 // A sale rung up at the counter reaches the phone within this delay, without
 // anyone touching the screen.
 const AUTO_REFRESH_MS = 8000;
-const api = axios.create({ baseURL: "/api/central/mobile" });
+const api = axios.create({ baseURL: "/api/central/mobile", timeout: 30000 });
 
 function money(value: number): string {
   return new Intl.NumberFormat("fr-FR").format(Math.round(value || 0));
@@ -409,11 +409,19 @@ export default function Mobile() {
     try {
       const shopCode = code.trim().toUpperCase();
       const account = email.trim();
-      const res = await api.post<Session>("/login", {
-        code: shopCode,
-        email: account,
-        password,
-      });
+      const payload = { code: shopCode, email: account, password };
+      let res;
+      try {
+        res = await api.post<Session>("/login", payload);
+      } catch (first) {
+        // First launch on some Android WebViews leaves the very first request
+        // hanging; a single automatic retry replaces the manual "Actualiser".
+        if (axios.isAxiosError(first) && (first.code === "ECONNABORTED" || !first.response)) {
+          res = await api.post<Session>("/login", payload);
+        } else {
+          throw first;
+        }
+      }
       localStorage.setItem(SESSION_KEY, JSON.stringify(res.data));
       localStorage.setItem(CODE_KEY, shopCode);
       localStorage.setItem(EMAIL_KEY, account);
@@ -422,7 +430,7 @@ export default function Mobile() {
     } catch (err) {
       setError(
         axios.isAxiosError(err)
-          ? apiErrorMessage(err.response?.data?.detail, "Connexion impossible")
+          ? apiErrorMessage(err.response?.data?.detail, err.code === "ECONNABORTED" ? "Le serveur ne répond pas : vérifiez la connexion puis réessayez" : "Connexion impossible")
           : "Connexion impossible",
       );
     } finally {

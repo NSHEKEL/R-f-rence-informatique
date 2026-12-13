@@ -1,5 +1,5 @@
 export type TreasuryAction = "deposit_create" | "expense_create" | "cash_in" | "cash_out" | "correction_in" | "correction_out" | "withdrawal_create" | "transfer_create" | "advance_create";
-export interface TreasuryFields { amount: string; date: string; reason: string; bank: string; target: string; employee: string; method: string }
+export interface TreasuryFields { amount: string; date: string; reason: string; bank: string; target: string; employee: string; method: string; category: string }
 export function treasuryId() {
   const bytes = crypto.getRandomValues(new Uint8Array(16));
   return Array.from(bytes, (value) => value.toString(16).padStart(2, "0")).join("");
@@ -21,6 +21,7 @@ export function treasuryOperation(action: TreasuryAction, fields: TreasuryFields
   }
   if (action === "deposit_create") Object.assign(payload, { deposit_date: payload.date, method: "Espèces", note: payload.reason });
   if (action === "expense_create") Object.assign(payload, { label: payload.reason, note: payload.reason, payment_method: fields.method,
+    category: (fields.category || "").trim() || "Divers",
     bank_account_id: fields.method === "Banque" ? Number(fields.bank) : null });
   if (action === "transfer_create") {
     if (!Number(fields.target)) throw new Error("Choisissez la caisse destinataire.");
