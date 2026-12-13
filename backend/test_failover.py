@@ -44,6 +44,7 @@ class FailoverTests(unittest.TestCase):
         def spy(db, **kwargs):
             self.db.expire_all()
             created.append(self.db.query(CompanySettings).first().failover_locked)
+            kwargs.pop('mirror_required', None)
             return real_create(db, mirror_required=False, **kwargs)
 
         with patch.object(backup, "IS_SQLITE", True),              patch.object(backup, "backups_dir", return_value=Path(self.temp.name) / "backups"),              patch.object(failover.backup, "create", side_effect=spy):
