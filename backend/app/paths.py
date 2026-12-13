@@ -153,6 +153,20 @@ def apply_pending_restore(current: Path) -> None:
         if stale.exists():
             stale.unlink()
     pending.replace(current)
+    # A copy taken during a server transfer carries the write lock; the machine
+    # that installs it is precisely the one that must accept writes again.
+    try:
+        import sqlite3
+        connection = sqlite3.connect(str(current))
+        try:
+            columns = {row[1] for row in connection.execute("PRAGMA table_info(company_settings)")}
+            if "failover_locked" in columns:
+                connection.execute("UPDATE company_settings SET failover_locked = 0, failover_new_server = ''")
+                connection.commit()
+        finally:
+            connection.close()
+    except sqlite3.Error:
+        pass
 
 
 def backups_dir() -> Path:
