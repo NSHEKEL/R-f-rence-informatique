@@ -35,7 +35,8 @@ from ..security import ALGORITHM, session_key, verify_password
 
 router = APIRouter(prefix="/api/central/mobile", tags=["central-mobile"])
 
-SESSION_HOURS = 12
+# Un an : l'utilisateur reste connecté jusqu'à ce qu'il se déconnecte lui-même.
+SESSION_HOURS = 8760
 # Roles seeing every ticket; anybody else only reads their own sales.
 FULL_VIEW_ROLES = {"admin", "administrateur", "gestionnaire", "manager"}
 

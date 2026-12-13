@@ -53,6 +53,18 @@ export default function FailoverPanel() {
     } finally { setBusy(false); }
   }
 
+  const remoteClient = Boolean(getServerUrl());
+  if (remoteClient) {
+    return <div className="card space-y-4 p-5">
+      <h2 className="text-sm font-bold text-slate-900">Transfert du serveur principal</h2>
+      <p className="rounded-xl bg-amber-50 p-3 text-sm text-amber-900">
+        Ce poste est configuré comme client du serveur {getServerUrl()}. La bascule copie la base sur la machine
+        où elle est lancée : ouvrez EasyGest directement sur le futur serveur, sans adresse de serveur dans
+        l'écran de connexion, puis revenez ici. C'est aussi sur cette machine qu'il faut activer le poste de secours.
+      </p>
+    </div>;
+  }
+
   return <div className="card space-y-4 p-5">
     <h2 className="text-sm font-bold text-slate-900">Transfert du serveur principal</h2>
     {message && <p role="status" className="rounded-xl bg-emerald-50 p-3 text-sm text-emerald-900">{message}</p>}
