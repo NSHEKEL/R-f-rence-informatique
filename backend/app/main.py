@@ -14,7 +14,7 @@ from jose import JWTError, jwt
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
-from . import auto_close, backup, clients, history, licensing, network as shop_network, remote_sales
+from . import auto_close, backup, clients, failover, history, licensing, network as shop_network, remote_sales
 from .auth import ALGORITHM, SECRET_KEY, get_current_user, require_admin
 from . import lifetime
 from .database import SessionLocal, engine, get_db
@@ -96,6 +96,7 @@ app.include_router(offline.router)
 app.include_router(local_offline.router)
 app.include_router(backup_drive.callback_router)
 app.include_router(shop_network.router)
+app.include_router(failover.router)
 app.include_router(dashboard.router, dependencies=feature("tableau_bord"))
 app.include_router(products.router, dependencies=feature("produits"))
 app.include_router(purchases.router, dependencies=feature("achats"))
@@ -188,6 +189,27 @@ async def record_workstation(request: Request, call_next):
         clients.record(
             request.client.host if request.client else "", _user_id(request)
         )
+    return await call_next(request)
+
+
+@app.middleware("http")
+async def enforce_failover_lock(request: Request, call_next):
+    """A server being transferred refuses writes: exactly one database may
+    accept sales during a takeover. Reads and login stay open so the shop can
+    still consult its data and finish the transfer."""
+    path = request.url.path
+    if request.method in WRITE_METHODS and path.startswith("/api/")             and not path.startswith("/api/network/failover")             and not path.startswith("/api/auth/login"):
+        db = SessionLocal()
+        try:
+            locked = failover.moved_state(db)["locked"]
+        except Exception:
+            locked = False
+        finally:
+            db.close()
+        if locked:
+            return JSONResponse(status_code=423, content={
+                "detail": "Ce serveur est en cours de transfert vers un nouvel ordinateur principal. Les ventes sont suspendues ici.",
+                "code": "server_moved"})
     return await call_next(request)
 
 
@@ -289,6 +311,7 @@ def on_startup():
     threading.Thread(target=_license_loop, daemon=True).start()
     threading.Thread(target=_housekeeping, daemon=True).start()
     auto_close.start()
+    failover.start_standby_loop()
     if backup.IS_SQLITE:
         threading.Thread(target=backup.scheduler_loop, daemon=True).start()
 

@@ -35,6 +35,7 @@ import type {
 import { documentHeader, readDocumentLayout } from "../lib/print";
 import GoogleDriveSettings from "../components/GoogleDriveSettings";
 import NetworkSettings from "../components/NetworkSettings";
+import FailoverPanel from "../components/FailoverPanel";
 import OfflineSettings from "../components/OfflineSettings";
 import { desktopOffline } from "../lib/desktopOffline";
 import type { DocumentLayout } from "../lib/print";
@@ -1069,6 +1070,7 @@ export default function Settings() {
       {/* Central server */}
       {tab === "reseau" && <NetworkSettings restricted={company.network_restrict_workstations}
         onRestrictionChange={(value) => update({ network_restrict_workstations: value })} />}
+      {tab === "reseau" && user?.role === "admin" && <FailoverPanel />}
       {tab === "reseau" && (
       <div className="card p-6">
         <div className="mb-4 flex items-center gap-2">

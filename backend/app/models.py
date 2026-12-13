@@ -128,6 +128,14 @@ class CompanySettings(Base):
     drive_last_file_id = Column(String, default="", nullable=False)
     drive_account_email = Column(String, default="", nullable=False)
     network_restrict_workstations = Column(Boolean, default=False, nullable=False)
+    failover_locked = Column(Boolean, default=False, nullable=False)
+    failover_new_server = Column(String, default="")
+    failover_token_hash = Column(String, default="")
+    standby_enabled = Column(Boolean, default=False, nullable=False)
+    standby_server = Column(String, default="")
+    standby_token = Column(String, default="")
+    standby_last_copy_at = Column(DateTime, nullable=True)
+    standby_last_error = Column(String, default="")
     # FNE (Facture Normalisée Électronique, DGI Côte d'Ivoire) : connexion à
     # l'API officielle de l'entreprise. Les secrets ne sont jamais renvoyés par
     # l'API de lecture — seul le drapeau fne_secret_configured le dit.
