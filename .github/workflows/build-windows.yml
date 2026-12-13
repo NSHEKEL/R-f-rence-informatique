@@ -147,6 +147,19 @@ jobs:
           body: |
             **EasyGest — gestion de vente et de stock.**
             
+            ### Réseau et mobile 2.18.67
+            - « Devenir le serveur principal » dans Réseau & postes : le nouveau PC
+              récupère une copie vérifiée, l'ancien serveur arrête les ventes pendant
+              la copie, puis les postes basculent automatiquement sur la nouvelle adresse.
+            - Poste de secours : un poste reçoit une copie vérifiée toutes les 15 minutes
+              (4 copies gardées, sans toucher aux sauvegardes manuelles). En cas de panne,
+              « Devenir le serveur depuis la copie » restaure la plus récente en un clic.
+            - La session mobile dure désormais un an : plus de déconnexion intempestive,
+              on reste connecté jusqu'à se déconnecter soi-même. La première connexion
+              du téléphone réessaie toute seule au lieu de rester bloquée.
+            - Caisse : bouton « Dépense » dans les opérations, enregistré comme en
+              Comptabilité avec sa catégorie (loyer, salaires…) et la caisse débitée.
+            
             ### Caisse et liens d'aide 2.18.66
             - À partir de 23 h, une caisse restée ouverte est fermée automatiquement
               dès que son utilisateur s'est déconnecté ou est inactif depuis 30 minutes.
