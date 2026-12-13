@@ -269,6 +269,44 @@ def after_sale(db: Session) -> Optional[Path]:
     return create(db, reason="vente")
 
 
+def snapshot_to(target: Path) -> Path:
+    """Write a verified archive to an exact path (no retention, no mirror).
+
+    Used for replication copies that must not eat the shop's backup retention.
+    """
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if IS_SQLITE:
+        with tempfile.TemporaryDirectory() as folder:
+            snapshot = Path(folder) / "easygest.db"
+            with engine.connect() as conn:
+                conn.execute(text("VACUUM INTO :path"), {"path": str(snapshot)})
+            details = _database_details(snapshot)
+            content = snapshot.read_bytes()
+            manifest = {
+                "format": 1, "app_version": APP_VERSION,
+                "created_at": datetime.now().astimezone().isoformat(),
+                "reason": "secours", "db_sha256": hashlib.sha256(content).hexdigest(),
+                "db_size": len(content), **details, "extra_files": [],
+            }
+            temporary = target.with_suffix(".tmp")
+            try:
+                with zipfile.ZipFile(temporary, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+                    archive.write(snapshot, "easygest.db")
+                    archive.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False))
+                with zipfile.ZipFile(temporary) as archive:
+                    if archive.testzip() is not None:
+                        raise BackupError("Archive endommagée")
+                    if hashlib.sha256(archive.read("easygest.db")).hexdigest() != manifest["db_sha256"]:
+                        raise BackupError("Empreinte de sauvegarde incorrecte")
+                temporary.replace(target)
+            except Exception:
+                temporary.unlink(missing_ok=True)
+                raise
+    else:
+        _export_json(target)
+    return target
+
+
 def prune(keep: int) -> None:
     files = sorted(
         _backup_files(),
