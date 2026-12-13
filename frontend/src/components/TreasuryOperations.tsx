@@ -26,7 +26,7 @@ const labels: Record<TreasuryAction, string> = { deposit_create: "Versement banc
 function fieldsNow(): TreasuryFields {
   const now = new Date();
   const local = new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
-  return { amount: "", date: local, reason: "", bank: "", target: "", employee: "", method: "Espèces" };
+  return { amount: "", date: local, reason: "", bank: "", target: "", employee: "", method: "Espèces", category: "" };
 }
 const money = (value: number | null | undefined) => value == null ? "Non disponible" : `${value.toLocaleString("fr-FR")} FCFA`;
 const indicators: Record<string, string> = { sales: "Ventes nettes", expenses: "Dépenses", receipts: "Recettes hors transferts", cash_in: "Mouvements entrants", cash_out: "Mouvements sortants", deposits: "Versements validés", withdrawals: "Retraits bancaires", advances: "Avances au personnel", expected_cash_sessions: "Soldes attendus des sessions de la période" };
@@ -105,15 +105,19 @@ export default function TreasuryOperations({ mobile = false, token = "", period,
       else setLocalForm(next);
     }
   }
-  const change = (key: keyof TreasuryFields, value: string) => setFields((current) => ({ ...current, [key]: value }));
+  const dateTouched = useRef(false);
+  const change = (key: keyof TreasuryFields, value: string) => { if (key === "date") dateTouched.current = true; setFields((current) => ({ ...current, [key]: value })); };
   async function submit(event: React.FormEvent) {
     event.preventDefault();
     if (!selected || busy) return;
     setBusy(true); setError(""); setMessage("");
     try {
-      const fingerprint = JSON.stringify({ selected, fields, store: store || data?.installation_uid });
+      // A date left untouched keeps the form-load time; use "now" instead so
+      // backoffice sorting matches the real moment of the operation.
+      const effective = dateTouched.current ? fields : { ...fields, date: fieldsNow().date };
+      const fingerprint = JSON.stringify({ selected, fields: effective, store: store || data?.installation_uid });
       if (pending.current?.fingerprint !== fingerprint) pending.current = { fingerprint, id: treasuryId(), fundingId };
-      const operation = treasuryOperation(selected, fields, pending.current.id);
+      const operation = treasuryOperation(selected, effective, pending.current.id);
       if (selected === "cash_out" || (selected === "expense_create" && fields.method === "Espèces")) {
         operation.payload.cash_session_id = pending.current.fundingId;
       }
@@ -125,7 +129,7 @@ export default function TreasuryOperations({ mobile = false, token = "", period,
         const result = await api.post(paths[operation.kind], operation.payload);
         setMessage(result.data?.funding_warning || "Opération enregistrée.");
       }
-      pending.current = null; setFields((current) => JSON.stringify(current) === JSON.stringify(fields) ? fieldsNow() : current); await load();
+      pending.current = null; dateTouched.current = false; setFields((current) => JSON.stringify(current) === JSON.stringify(fields) ? fieldsNow() : current); await load();
       if (!mobile) await onApplied?.();
     } catch (error) { setError(apiErrorMessage(error)); }
     finally { setBusy(false); }
@@ -173,6 +177,7 @@ export default function TreasuryOperations({ mobile = false, token = "", period,
       <label className="text-sm">Montant<input className="input" required type="number" min="0.01" step="0.01" value={fields.amount} onChange={(event) => change("amount", event.target.value)} /></label>
       <label className="text-sm">Date et heure<input className="input" required type="datetime-local" value={fields.date} onChange={(event) => change("date", event.target.value)} /></label>
       <label className="text-sm">Motif obligatoire<input className="input" required maxLength={1000} value={fields.reason} onChange={(event) => change("reason", event.target.value)} /></label>
+      {selected === "expense_create" && <label className="text-sm">Catégorie<input className="input" maxLength={100} placeholder="Loyer, salaires, fournitures… (Divers si vide)" value={fields.category} onChange={(event) => change("category", event.target.value)} /></label>}
       {["expense_create", "advance_create"].includes(selected) ? <label className="text-sm">Mode<select className="input" value={fields.method} onChange={(event) => change("method", event.target.value)}><option>Espèces</option><option>Banque</option></select></label> : <p className="self-center text-sm">Mode : espèces</p>}
       {needBank && <label className="text-sm">Compte bancaire<select className="input" required value={fields.bank} onChange={(event) => change("bank", event.target.value)}><option value="">Choisir</option>{data?.banks.map((row) => <option key={row.id} value={row.id}>{row.label}</option>)}</select></label>}
       {(selected === "cash_out" || (selected === "expense_create" && fields.method === "Espèces")) && <FundingTill key={`${store}:${selected}`} options={data ?? {}} amount={Number(fields.amount)} onChange={setFundingId} onManualChange={() => { pending.current = null; }} />}
