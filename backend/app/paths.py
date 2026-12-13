@@ -153,8 +153,6 @@ def apply_pending_restore(current: Path) -> None:
         if stale.exists():
             stale.unlink()
     pending.replace(current)
-    # The cached replication snapshot still holds the pre-restore database.
-    (data_dir() / "standby-source.zip").unlink(missing_ok=True)
     # A copy taken during a server transfer carries the write lock; the machine
     # that installs it is precisely the one that must accept writes again.
     try:
@@ -168,6 +166,12 @@ def apply_pending_restore(current: Path) -> None:
         finally:
             connection.close()
     except sqlite3.Error:
+        pass
+    # The cached replication snapshot still holds the pre-restore database.
+    # Non-fatal: a locked file on Windows must never abort the unlock above.
+    try:
+        (data_dir() / "standby-source.zip").unlink(missing_ok=True)
+    except OSError:
         pass
 
 
