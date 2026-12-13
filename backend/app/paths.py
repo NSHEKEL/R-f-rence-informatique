@@ -173,6 +173,10 @@ def apply_pending_restore(current: Path) -> None:
         (data_dir() / "standby-source.zip").unlink(missing_ok=True)
     except OSError:
         pass
+    try:
+        (data_dir() / "last-restore.txt").write_text("1", encoding="ascii")
+    except OSError:
+        pass
 
 
 def backups_dir() -> Path:

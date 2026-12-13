@@ -171,7 +171,15 @@ def standby_latest(token: str = "", db: Session = Depends(get_db)):
         # server busy archiving.
         path = data_dir() / STANDBY_SOURCE
         age = time.time() - path.stat().st_mtime if path.exists() else None
-        if age is None or age >= SNAPSHOT_MIN_SECONDS:
+        # A snapshot older than the last restore marker is a pre-restore
+        # leftover: even inside the refresh window it must never be replicated,
+        # or a standby promotion would reinstall the replaced database.
+        marker = data_dir() / "last-restore.txt"
+        try:
+            stale = path.exists() and marker.exists() and path.stat().st_mtime < marker.stat().st_mtime
+        except OSError:
+            stale = False
+        if age is None or age >= SNAPSHOT_MIN_SECONDS or stale:
             try:
                 backup.snapshot_to(path)
             except Exception:
