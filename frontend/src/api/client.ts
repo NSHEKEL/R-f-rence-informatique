@@ -70,6 +70,28 @@ export function setServerUrl(url: string): void {
   else localStorage.removeItem(SERVER_URL_KEY);
 }
 
+
+/** After a takeover the old server keeps answering but is locked: ask it once
+ * where the new principal lives, repoint this poste and retry the request. */
+async function followFailover(config: any): Promise<any | undefined> {
+  if (!config || config._failoverRetried) return undefined;
+  const current = getServerUrl();
+  const probeBase = current || window.location.origin;
+  try {
+    const probe = await axios.get<{ moved: boolean; new_server: string }>(
+      `${probeBase}/api/network/failover/moved`, { timeout: 4000 });
+    const target = probe.data?.moved ? normalizeServerUrl(probe.data.new_server || "") : "";
+    if (!target || target === current) return undefined;
+    setServerUrl(target);
+    window.dispatchEvent(new CustomEvent("ri:server-moved", { detail: target }));
+    const retry = { ...config, _failoverRetried: true };
+    delete retry.baseURL;
+    return await api.request(retry);
+  } catch {
+    return undefined;
+  }
+}
+
 const api = axios.create();
 
 // Resolved per request so a new server address applies without a reload.
@@ -125,6 +147,10 @@ api.interceptors.response.use(
     return response;
   },
   async (error) => {
+    if (error.config && (error.response?.data?.code === "server_moved" || !error.response)) {
+      const retried = await followFailover(error.config);
+      if (retried) return retried;
+    }
     const serverOnlyDesktop = desktopOffline.writesEnabled === false && (desktopOffline.available() || desktopOffline.local());
     const remoteDenial = (error.response?.status === 401 || (error.response?.status === 403 &&
       (error.config?.url === "/auth/me" || error.response?.data?.detail === "Compte désactivé"))) &&
