@@ -115,7 +115,10 @@ export default function TreasuryOperations({ mobile = false, token = "", period,
       // A date left untouched keeps the form-load time; use "now" instead so
       // backoffice sorting matches the real moment of the operation.
       const effective = dateTouched.current ? fields : { ...fields, date: fieldsNow().date };
-      const fingerprint = JSON.stringify({ selected, fields: effective, store: store || data?.installation_uid });
+      // Identity of "the same operation": the auto-refreshed date is a display
+      // artifact, not user intent — otherwise a retry minutes later would look
+      // like a new operation and could debit the till twice.
+      const fingerprint = JSON.stringify({ selected, fields: { ...effective, date: dateTouched.current ? effective.date : "auto" }, store: store || data?.installation_uid });
       if (pending.current?.fingerprint !== fingerprint) pending.current = { fingerprint, id: treasuryId(), fundingId };
       const operation = treasuryOperation(selected, effective, pending.current.id);
       if (selected === "cash_out" || (selected === "expense_create" && fields.method === "Espèces")) {
@@ -129,7 +132,12 @@ export default function TreasuryOperations({ mobile = false, token = "", period,
         const result = await api.post(paths[operation.kind], operation.payload);
         setMessage(result.data?.funding_warning || "Opération enregistrée.");
       }
-      pending.current = null; dateTouched.current = false; setFields((current) => JSON.stringify(current) === JSON.stringify(fields) ? fieldsNow() : current); await load();
+      pending.current = null;
+      setFields((current) => {
+        if (JSON.stringify(current) === JSON.stringify(fields)) { dateTouched.current = false; return fieldsNow(); }
+        return current;
+      });
+      await load();
       if (!mobile) await onApplied?.();
     } catch (error) { setError(apiErrorMessage(error)); }
     finally { setBusy(false); }
