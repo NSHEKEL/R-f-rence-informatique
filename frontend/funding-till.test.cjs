@@ -109,8 +109,8 @@ test('a retry retains the original till and client id even if the richest till c
   const requests = [], pending = { current: null };
   const context = { selected: 'cash_out', busy: false, fields: { amount: '100', date: '2026-11-09T10:00:00Z', reason: 'Charge' },
     store: 'shop', data: {}, fundingId: 1, pending, mobile: false, onApplied: undefined,
-    treasuryId: () => `id-${++sequence}`, treasuryOperation: operations.treasuryOperation,
-    setBusy() {}, setError() {}, setMessage() {}, setFields() {}, fieldsNow() {}, load: async () => {}, apiErrorMessage: String,
+    treasuryId: () => `id-${++sequence}`, treasuryOperation: operations.treasuryOperation, dateTouched: { current: false },
+    setBusy() {}, setError() {}, setMessage() {}, setFields() {}, fieldsNow: () => ({ date: '2026-11-09T10:00:00Z' }), load: async () => {}, apiErrorMessage: String,
     api: { post: async (path, payload) => { requests.push({ ...payload }); if (requests.length < 3) throw new Error('Network'); return { data: {} }; } },
   };
   const submit = vm.runInNewContext(compile(`(${declaration.getText(file)})`), context);
