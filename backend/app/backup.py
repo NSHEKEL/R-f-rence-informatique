@@ -288,7 +288,8 @@ def snapshot_to(target: Path) -> Path:
                 "reason": "secours", "db_sha256": hashlib.sha256(content).hexdigest(),
                 "db_size": len(content), **details, "extra_files": [],
             }
-            temporary = target.with_suffix(".tmp")
+            import uuid as _uuid
+            temporary = target.with_name(target.name + f".{_uuid.uuid4().hex}.tmp")
             try:
                 with zipfile.ZipFile(temporary, "w", compression=zipfile.ZIP_DEFLATED) as archive:
                     archive.write(snapshot, "easygest.db")

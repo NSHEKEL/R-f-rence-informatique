@@ -153,6 +153,8 @@ def apply_pending_restore(current: Path) -> None:
         if stale.exists():
             stale.unlink()
     pending.replace(current)
+    # The cached replication snapshot still holds the pre-restore database.
+    (data_dir() / "standby-source.zip").unlink(missing_ok=True)
     # A copy taken during a server transfer carries the write lock; the machine
     # that installs it is precisely the one that must accept writes again.
     try:

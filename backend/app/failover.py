@@ -178,7 +178,7 @@ def standby_latest(token: str = "", db: Session = Depends(get_db)):
                 logger.warning("Instantané de secours impossible", exc_info=True)
         if path.exists():
             return FileResponse(str(path), filename="easygest-secours.zip", media_type="application/octet-stream")
-        raise HTTPException(500, "Instantané de secours indisponible")
+        logger.warning("Instantané de secours indisponible, repli sur les sauvegardes du magasin")
     newest = _newest_backup()
     try:
         path = backup.path_of(newest["name"])
