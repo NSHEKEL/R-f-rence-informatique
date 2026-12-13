@@ -36,7 +36,62 @@ class FailoverTests(unittest.TestCase):
         self.assertFalse(state["locked"])
         self.assertFalse(state["moved"])
 
-    def test_prepare_creates_backup_before_locking(self):
+    def test_prepare_locks_before_backup(self):
+        created = []
+
+        real_create = backup.create
+
+        def spy(db, **kwargs):
+            self.db.expire_all()
+            created.append(self.db.query(CompanySettings).first().failover_locked)
+            return real_create(db, mirror_required=False, **kwargs)
+
+        with patch.object(backup, "IS_SQLITE", True),              patch.object(backup, "backups_dir", return_value=Path(self.temp.name) / "backups"),              patch.object(failover.backup, "create", side_effect=spy):
+            (Path(self.temp.name) / "backups").mkdir()
+            failover.prepare(self.db, self.admin)
+        self.assertTrue(created and bool(created[0]),
+                        "le verrou doit être posé avant la copie, sinon une vente peut passer entre les deux")
+
+    def test_restore_clears_failover_lock(self):
+        import sqlite3
+        from app import paths
+        directory = Path(self.temp.name)
+        for name in ("restore-pending.db", "easygest.db"):
+            candidate = directory / name
+            if candidate.exists():
+                candidate.unlink()
+        source = sqlite3.connect(str(directory / "restore-pending.db"))
+        source.execute("CREATE TABLE company_settings (id INTEGER PRIMARY KEY, failover_locked BOOLEAN, failover_new_server VARCHAR)")
+        source.execute("INSERT INTO company_settings VALUES (1, 1, 'http://192.168.1.50:8000')")
+        source.commit()
+        source.close()
+        with patch.object(paths, "data_dir", return_value=directory),              patch.object(paths, "backups_dir", return_value=directory / "backups"):
+            (directory / "backups").mkdir(exist_ok=True)
+            paths.apply_pending_restore(directory / "easygest.db")
+        check = sqlite3.connect(str(directory / "easygest.db"))
+        row = check.execute("SELECT failover_locked, failover_new_server FROM company_settings").fetchone()
+        check.close()
+        self.assertEqual(row, (0, ""), "une base restaurée ne doit jamais garder le verrou de transfert")
+
+    def test_login_uses_json_payload(self):
+        calls = []
+
+        class Response:
+            status_code = 200
+
+            def json(self):
+                return {"access_token": "tok"}
+
+        def fake_post(url, **kwargs):
+            calls.append(kwargs)
+            return Response()
+
+        with patch.object(failover.httpx, "post", side_effect=fake_post):
+            failover._login("http://old:8000", "admin", "secret")
+        self.assertEqual(calls[0].get("json"), {"email": "admin", "password": "secret"})
+        self.assertNotIn("data", calls[0], "le endpoint /api/auth/login exige du JSON, pas un formulaire")
+
+    def test_prepare_locks_visible_at_backup_time(self):
         created = []
 
         real_create = backup.create
@@ -57,7 +112,7 @@ class FailoverTests(unittest.TestCase):
                 pass
         if created:
             _, locked_at_backup_time = created[0]
-            self.assertFalse(bool(locked_at_backup_time), "la copie ne doit jamais contenir le verrou")
+            self.assertTrue(bool(locked_at_backup_time), "verrou posé avant la copie ; la restauration l'efface")
 
     def test_standby_token_roundtrip(self):
         result = failover.standby_token(self.db, self.admin)

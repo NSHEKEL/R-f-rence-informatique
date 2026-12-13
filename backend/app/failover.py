@@ -78,17 +78,20 @@ def _newest_backup():
 
 @router.post("/prepare")
 def prepare(db: Session = Depends(get_db), _: User = Depends(require_admin)):
-    """Backup first, then lock: the copy must not carry the lock itself."""
+    """Lock first, then backup: no sale may commit between the snapshot and the
+    lock. The copy carries the lock flag, which the restore path clears."""
     row = settings_row(db)
     if not backup.IS_SQLITE:
         raise HTTPException(400, "La bascule automatique concerne la base locale SQLite du magasin")
+    row.failover_locked = True
+    db.commit()
     try:
         path = backup.create(db, reason="bascule", mirror_required=False)
     except backup.BackupError as exc:
+        row.failover_locked = False
+        db.commit()
         raise HTTPException(500, str(exc))
-    row.failover_locked = True
-    db.commit()
-    return {"backup": path.name, "size": path.stat().st_size, "detail": "Sauvegarde faite, écritures verrouillées."}
+    return {"backup": path.name, "size": path.stat().st_size, "detail": "Écritures verrouillées puis sauvegarde faite."}
 
 
 @router.get("/package")
@@ -153,6 +156,11 @@ def _check_standby(token: str, db: Session):
 @router.get("/standby/latest")
 def standby_latest(token: str = "", db: Session = Depends(get_db)):
     _check_standby(token, db)
+    if backup.IS_SQLITE:
+        try:
+            backup.create(db, reason="secours", mirror_required=False)
+        except backup.BackupError:
+            logger.warning("Sauvegarde de secours impossible, envoi de la plus récente", exc_info=True)
     newest = _newest_backup()
     try:
         path = backup.path_of(newest["name"])
@@ -163,7 +171,7 @@ def standby_latest(token: str = "", db: Session = Depends(get_db)):
 
 def _login(base: str, username: str, password: str) -> str:
     try:
-        response = httpx.post(f"{base}/api/auth/login", data={"username": username, "password": password}, timeout=15)
+        response = httpx.post(f"{base}/api/auth/login", json={"email": username, "password": password}, timeout=15)
     except httpx.HTTPError as exc:
         raise HTTPException(502, f"Ancien serveur injoignable : {exc}")
     if response.status_code != 200:
