@@ -22,6 +22,7 @@ import os
 import secrets
 import sys
 import threading
+import time
 from datetime import datetime, timezone
 
 import httpx
@@ -43,6 +44,9 @@ router = APIRouter(prefix="/api/network/failover", tags=["failover"])
 
 STATE_FILE = "failover-takeover.json"
 STANDBY_PREFIX = "secours-"
+SETTLE_SECONDS = 8
+SNAPSHOT_MIN_SECONDS = 600
+STANDBY_SOURCE = "standby-source.zip"
 STANDBY_KEEP = 4
 STANDBY_INTERVAL = 900
 
@@ -85,12 +89,16 @@ def prepare(db: Session = Depends(get_db), _: User = Depends(require_admin)):
         raise HTTPException(400, "La bascule automatique concerne la base locale SQLite du magasin")
     row.failover_locked = True
     db.commit()
+    # Let the sales that passed the write gate just before the lock finish:
+    # their commit must be inside the snapshot, or a receipt printed on the old
+    # server would exist nowhere after the transfer.
+    time.sleep(SETTLE_SECONDS)
     try:
         path = backup.create(db, reason="bascule", mirror_required=False)
-    except backup.BackupError as exc:
+    except Exception as exc:
         row.failover_locked = False
         db.commit()
-        raise HTTPException(500, str(exc))
+        raise HTTPException(500, f"Sauvegarde impossible, verrou retiré : {exc}")
     return {"backup": path.name, "size": path.stat().st_size, "detail": "Écritures verrouillées puis sauvegarde faite."}
 
 
@@ -157,10 +165,20 @@ def _check_standby(token: str, db: Session):
 def standby_latest(token: str = "", db: Session = Depends(get_db)):
     _check_standby(token, db)
     if backup.IS_SQLITE:
-        try:
-            backup.create(db, reason="secours", mirror_required=False)
-        except backup.BackupError:
-            logger.warning("Sauvegarde de secours impossible, envoi de la plus récente", exc_info=True)
+        # Dedicated snapshot outside the shop's retention — a copy every
+        # 15 minutes would otherwise erase the manual backups — refreshed at
+        # most every SNAPSHOT_MIN_SECONDS so a token holder cannot keep the
+        # server busy archiving.
+        path = data_dir() / STANDBY_SOURCE
+        age = time.time() - path.stat().st_mtime if path.exists() else None
+        if age is None or age >= SNAPSHOT_MIN_SECONDS:
+            try:
+                backup.snapshot_to(path)
+            except Exception:
+                logger.warning("Instantané de secours impossible", exc_info=True)
+        if path.exists():
+            return FileResponse(str(path), filename="easygest-secours.zip", media_type="application/octet-stream")
+        raise HTTPException(500, "Instantané de secours indisponible")
     newest = _newest_backup()
     try:
         path = backup.path_of(newest["name"])
