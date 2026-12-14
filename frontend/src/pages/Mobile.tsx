@@ -55,6 +55,8 @@ interface MobileSale {
   reference: string;
   date: string;
   total: number;
+  returned_total?: number;
+  net_total?: number;
   status: string;
   payment_method: string;
   customer: string;
@@ -873,9 +875,14 @@ export default function Mobile() {
                       <div className="flex items-center justify-between">
                         <span className="font-medium">{sale.reference}{sale.provisional && <small className="ml-2 rounded bg-amber-100 px-2 py-1 text-amber-900">Hors ligne · provisoire</small>}</span>
                         <span className="font-semibold">
-                          {money(sale.total)}
+                          {money((sale.returned_total ?? 0) > 0 ? (sale.net_total ?? sale.total - (sale.returned_total ?? 0)) : sale.total)}
                         </span>
                       </div>
+                      {(sale.returned_total ?? 0) > 0 && (
+                        <p className="text-xs text-red-700 dark:text-red-300">
+                          Retour : −{money(sale.returned_total ?? 0)} · initial {money(sale.total)}
+                        </p>
+                      )}
                       <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
                         <span>{when(sale.date)}</span>
                         <span>{sale.customer || sale.payment_method}</span>
@@ -892,6 +899,22 @@ export default function Mobile() {
                               </span>
                             </li>
                           ))}
+                          {(sale.returned_total ?? 0) > 0 && (
+                            <>
+                              <li className="flex justify-between border-t pt-1 dark:border-slate-700">
+                                <span>Montant initial</span>
+                                <span>{money(sale.total)}</span>
+                              </li>
+                              <li className="flex justify-between text-red-700 dark:text-red-300">
+                                <span>Montant retourné</span>
+                                <span>−{money(sale.returned_total ?? 0)}</span>
+                              </li>
+                              <li className="flex justify-between font-semibold">
+                                <span>Net conservé</span>
+                                <span>{money(sale.net_total ?? (sale.total - (sale.returned_total ?? 0)))}</span>
+                              </li>
+                            </>
+                          )}
                           {sale.seller && (
                             <li className="pt-1 text-slate-400">
                               Vendeur : {sale.seller}
