@@ -222,12 +222,49 @@ def _latest_release_from_api() -> Release:
     )
 
 
+def _latest_release_from_central() -> Release:
+    """Last resort: the hosted central relays the version check, for the shop
+    networks GitHub does not reach at all. The central is known-good because
+    the licence synchronization already uses it."""
+    from . import licensing
+
+    base = licensing.central_url()
+    if not base:
+        raise UpdateError("Serveur de mise à jour injoignable.")
+    request = urllib.request.Request(
+        f"{base}/api/central/public/updates/latest", headers=_headers()
+    )
+    try:
+        with _urlopen(request, TIMEOUT) as response:
+            payload = json.load(response)
+    except (urllib.error.URLError, ssl.SSLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
+        raise UpdateError(
+            f"Serveur de mise à jour injoignable : {_friendly(exc)}"
+        ) from exc
+    tag = str(payload.get("version", "") or "").strip()
+    if not tag:
+        raise UpdateError("Aucune version publiée.")
+    repo = _repo()
+    return Release(
+        version=tag,
+        download_url=DOWNLOAD_URL.format(
+            repo=repo, tag=tag, asset=os.getenv("UPDATE_ASSET", UPDATE_ASSET)
+        ),
+        installer_url=DOWNLOAD_URL.format(
+            repo=repo, tag=tag, asset=UPDATE_INSTALLER_ASSET
+        ),
+        notes=str(payload.get("notes", "") or ""),
+        published_at=str(payload.get("published_at", "") or ""),
+    )
+
+
 def latest_release() -> Release:
     """Latest published release, without depending on the API quota.
 
     The version comes from the release page redirect and the files from the
     stable ``releases/download/<tag>/<asset>`` addresses; the API is only
     asked for the notes, and used as a whole only if the page is unreachable.
+    When GitHub cannot be reached at all, the hosted central relays the check.
     """
     try:
         tag = _latest_tag()
@@ -235,7 +272,10 @@ def latest_release() -> Release:
         try:
             return _latest_release_from_api()
         except UpdateError:
-            raise page_error from None
+            try:
+                return _latest_release_from_central()
+            except UpdateError:
+                raise page_error from None
     repo = _repo()
     notes, published_at = _release_details(tag)
     return Release(
