@@ -65,18 +65,23 @@ export default function MouvementsStock() {
   };
 
   useEffect(() => {
-    if (period === "custom" && !from && !to) { setTotals(null); setRows(null); return; }
+    // Totals only depend on the filters: turning a page must not rescan them.
+    if (period === "custom" && !from && !to) { setTotals(null); return; }
+    let alive = true;
+    api.get<Totals>("/inventory/movements/totals", { params })
+      .then((response) => { if (alive) setTotals(response.data); })
+      .catch(() => { if (alive) setTotals(null); });
+    return () => { alive = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [period, from, to, direction, search]);
+
+  useEffect(() => {
+    if (period === "custom" && !from && !to) { setRows(null); return; }
     let alive = true;
     setLoading(true);
     setError("");
-    const totalsReq = api.get<Totals>("/inventory/movements/totals", { params });
-    const rowsReq = api.get<MovementPage>("/inventory/movements/page", { params: { ...params, page, page_size: 50 } });
-    Promise.all([totalsReq, rowsReq])
-      .then(([totalsRes, rowsRes]) => {
-        if (!alive) return;
-        setTotals(totalsRes.data);
-        setRows(rowsRes.data);
-      })
+    api.get<MovementPage>("/inventory/movements/page", { params: { ...params, page, page_size: 50 } })
+      .then((response) => { if (alive) setRows(response.data); })
       .catch((err) => {
         if (!alive) return;
         setError(axios.isAxiosError(err)

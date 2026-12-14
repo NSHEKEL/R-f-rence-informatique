@@ -3,7 +3,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from ..database import get_db
 from ..models import Depot, Notification, Product, StockMovement, User
@@ -81,7 +81,7 @@ def movement_totals(query=Depends(movement_query), db: Session = Depends(get_db)
     """Per-product aggregation of the filtered movements, for the stock
     movements page: entries, exits and net variation per article."""
     products: dict = {}
-    for movement in query.all():
+    for movement in query.options(joinedload(StockMovement.product), joinedload(StockMovement.created_by)).all():
         product = movement.product
         name = movement.product_name or (product.name if product else "")
         sku = product.sku if product else ""
