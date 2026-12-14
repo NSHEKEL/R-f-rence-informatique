@@ -147,6 +147,11 @@ jobs:
           body: |
             **EasyGest — gestion de vente et de stock.**
             
+            ### Mise à jour relayée 2.18.70
+            - La recherche de mise à jour passe par le serveur central quand
+              GitHub est injoignable depuis le magasin — plus de message
+              « serveur de mise à jour injoignable » sur ces réseaux.
+
             ### Central reconstruit 2.18.69
             - Reconnexion automatique des magasins : si le serveur central a
               perdu la fiche de l'installation (base reconstruite), la
