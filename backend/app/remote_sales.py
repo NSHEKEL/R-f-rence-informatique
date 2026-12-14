@@ -32,17 +32,32 @@ _pending = threading.Lock()
 _scheduled = False
 
 
-def _sales(db: Session) -> list[dict]:
-    since = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(
-        days=MIRROR_DAYS
-    )
-    rows = (
-        db.query(Sale)
-        .filter(Sale.date >= since)
-        .order_by(Sale.date.desc())
-        .limit(MIRROR_LIMIT)
+# Rows re-sent below the cursor, so a late edit or a lost cursor never
+# leaves the central copy stale. Above it, rows go oldest first: the cursor
+# can then jump to the highest id sent without ever skipping one.
+CURSOR_OVERLAP = 30
+
+
+def _delta_rows(db: Session, model, cursor: int):
+    """Rows not copied yet (plus a small overlap), oldest first.
+
+    Ascending id order matters: when the batch hits MIRROR_LIMIT the cursor
+    still advances exactly to the last row sent — nothing in between is
+    skipped, the remainder goes in the next push.
+    """
+    floor = max(0, cursor - CURSOR_OVERLAP)
+    return (
+        db.query(model)
+        .filter(model.id > floor)
+        .order_by(model.id.asc())
+        .limit(MIRROR_LIMIT + CURSOR_OVERLAP)
         .all()
     )
+
+
+def _sales(db: Session, cursor: int = 0) -> tuple[list[dict], int]:
+    rows = _delta_rows(db, Sale, cursor)
+    max_id = rows[-1].id if rows else cursor
     copies = []
     for sale in rows:
         seller = sale.created_by
@@ -68,20 +83,12 @@ def _sales(db: Session) -> list[dict]:
                 ],
             }
         )
-    return copies
+    return copies, max_id
 
 
-def _returns(db: Session) -> list[dict]:
-    since = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(
-        days=MIRROR_DAYS
-    )
-    rows = (
-        db.query(SaleReturn)
-        .filter(SaleReturn.date >= since)
-        .order_by(SaleReturn.date.desc())
-        .limit(MIRROR_LIMIT)
-        .all()
-    )
+def _returns(db: Session, cursor: int = 0) -> tuple[list[dict], int]:
+    rows = _delta_rows(db, SaleReturn, cursor)
+    max_id = rows[-1].id if rows else cursor
     copies = []
     for credit in rows:
         seller = credit.created_by
@@ -107,20 +114,12 @@ def _returns(db: Session) -> list[dict]:
                 ],
             }
         )
-    return copies
+    return copies, max_id
 
 
-def _expenses(db: Session) -> list[dict]:
-    since = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(
-        days=MIRROR_DAYS
-    )
-    rows = (
-        db.query(Expense)
-        .filter(Expense.date >= since)
-        .order_by(Expense.date.desc())
-        .limit(MIRROR_LIMIT)
-        .all()
-    )
+def _expenses(db: Session, cursor: int = 0) -> tuple[list[dict], int]:
+    rows = _delta_rows(db, Expense, cursor)
+    max_id = rows[-1].id if rows else cursor
     return [
         {
             "remote_id": row.id,
@@ -132,7 +131,7 @@ def _expenses(db: Session) -> list[dict]:
             "seller_email": row.created_by.email if row.created_by else "",
         }
         for row in rows
-    ]
+    ], max_id
 
 
 def _users(db: Session) -> list[dict]:
@@ -226,16 +225,39 @@ def push(db: Session) -> dict:
             exclusions.append((event, {"operation_id": event.id, "actor_id": review["actor_id"], "reason": review["reason"], "reviewed_at": review["at"], "event_hash": event.hash}))
             if len(exclusions) == 200:
                 break
+    cursors = db.query(CompanySettings).first()
+    sale_cursor = cursors.mirror_sale_cursor if cursors and cursors.mirror_sale_cursor else 0
+    return_cursor = cursors.mirror_return_cursor if cursors and cursors.mirror_return_cursor else 0
+    expense_cursor = cursors.mirror_expense_cursor if cursors and cursors.mirror_expense_cursor else 0
+    # First push after the upgrade: start where the old 120-day window started,
+    # so the phone keeps exactly the history it used to see — then the cursor
+    # walks forward, a few hundred rows per push.
+    from sqlalchemy import func as _func
+    since = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=MIRROR_DAYS)
+
+    def _initial_cursor(model):
+        first = db.query(_func.min(model.id)).filter(model.date >= since).scalar()
+        return max(0, (first or 0) - 1)
+
+    if sale_cursor == 0:
+        sale_cursor = _initial_cursor(Sale)
+    if return_cursor == 0:
+        return_cursor = _initial_cursor(SaleReturn)
+    if expense_cursor == 0:
+        expense_cursor = _initial_cursor(Expense)
+    sales, sale_max = _sales(db, sale_cursor)
+    returns, return_max = _returns(db, return_cursor)
+    expenses, expense_max = _expenses(db, expense_cursor)
     answer = licensing._post(  # noqa: SLF001 - same module family
         f"{base}/api/central/public/mirror",
         {
             "installation_uid": row.installation_uid,
             "token": row.token,
             "users": _users(db),
-            "sales": _sales(db),
+            "sales": sales,
             "offline_exclusions": [payload for _, payload in exclusions],
-            "returns": _returns(db),
-            "expenses": _expenses(db),
+            "returns": returns,
+            "expenses": expenses,
             "support_requests": _support_requests(db),
             "cash_balances": _cash_balances(db),
             # Magasin identity, so the console can name each installation.
@@ -250,8 +272,13 @@ def push(db: Session) -> dict:
             result = json.loads(event.result)
             result["central_exclusion_acked"] = True
             event.result = json.dumps(result, ensure_ascii=False)
-    if exclusions:
-        db.commit()
+    # The copy left the shop: the next push only carries rows after these.
+    # Only written after a successful answer, so a network outage loses nothing.
+    if cursors is not None:
+        cursors.mirror_sale_cursor = max(sale_max, sale_cursor)
+        cursors.mirror_return_cursor = max(return_max, return_cursor)
+        cursors.mirror_expense_cursor = max(expense_max, expense_cursor)
+    db.commit()
     return answer
 
 

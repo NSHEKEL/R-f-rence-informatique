@@ -136,6 +136,11 @@ class CompanySettings(Base):
     standby_token = Column(String, default="")
     standby_last_copy_at = Column(DateTime, nullable=True)
     standby_last_error = Column(String, default="")
+    # Delta sync cursors: highest local id already copied to the central
+    # mirror, per table. Resent with a small overlap, never backwards.
+    mirror_sale_cursor = Column(Integer, default=0)
+    mirror_return_cursor = Column(Integer, default=0)
+    mirror_expense_cursor = Column(Integer, default=0)
     # FNE (Facture Normalisée Électronique, DGI Côte d'Ivoire) : connexion à
     # l'API officielle de l'entreprise. Les secrets ne sont jamais renvoyés par
     # l'API de lecture — seul le drapeau fne_secret_configured le dit.

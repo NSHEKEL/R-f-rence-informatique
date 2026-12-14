@@ -1,0 +1,79 @@
+"""Delta sync of the central mirror: only new rows travel after the first copy."""
+import sys
+import unittest
+from datetime import datetime, timedelta
+
+sys.path.insert(0, ".")
+
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+from app.database import Base
+from app.models import Sale, SaleReturn, Expense
+from app import remote_sales
+
+
+def make_db():
+    engine = create_engine("sqlite:///:memory:")
+    session = sessionmaker(bind=engine)()
+    Base.metadata.create_all(engine)
+    return session
+
+
+def add_sale(db, days_ago=0):
+    import uuid
+    row = Sale(
+        reference=f"VNT-T-{uuid.uuid4().hex[:12]}",
+        date=datetime.now() - timedelta(days=days_ago),
+        total=1000, status="Payée", payment_method="Espèces",
+    )
+    db.add(row)
+    db.commit()
+    return row
+
+
+class MirrorDelta(unittest.TestCase):
+    def test_first_cursor_sends_window_then_only_new_rows(self):
+        db = make_db()
+        first = add_sale(db)
+        second = add_sale(db)
+        copies, max_id = remote_sales._sales(db, 0)
+        self.assertEqual([row["total"] for row in copies], [1000, 1000])
+        self.assertEqual(max_id, second.id)
+        # Steady state: nothing new, only the overlap travels.
+        copies, max_id2 = remote_sales._sales(db, max_id)
+        self.assertLessEqual(len(copies), remote_sales.CURSOR_OVERLAP + 2)
+        self.assertEqual(max_id2, max_id)
+        # The overlap resends recent rows but never skips ahead.
+        self.assertEqual(copies[0]["reference"], first.reference)
+
+    def test_batch_limit_never_skips_rows(self):
+        db = make_db()
+        ids = [add_sale(db).id for _ in range(remote_sales.MIRROR_LIMIT + remote_sales.CURSOR_OVERLAP + 5)]
+        copies, max_id = remote_sales._sales(db, 0)
+        # Truncated batch: the cursor lands on the last row sent, the rest
+        # is picked up by the next push instead of being skipped.
+        self.assertLess(max_id, ids[-1])
+        copies2, max_id2 = remote_sales._sales(db, max_id)
+        self.assertEqual(max_id2, ids[-1])
+
+    def test_returns_and_expenses_share_the_same_walk(self):
+        db = make_db()
+        sale = add_sale(db)
+        db.add(SaleReturn(reference="AV-T-1", sale_id=sale.id, date=datetime.now(), total=100))
+        db.add(Expense(date=datetime.now(), label="Test", amount=50))
+        db.commit()
+        returns, rmax = remote_sales._returns(db, 0)
+        expenses, emax = remote_sales._expenses(db, 0)
+        self.assertEqual(len(returns), 1)
+        self.assertEqual(len(expenses), 1)
+        self.assertGreater(rmax, 0)
+        self.assertGreater(emax, 0)
+
+    def test_migration_columns_exist(self):
+        from app.migrate import COLUMNS
+        for key in ("mirror_sale_cursor", "mirror_return_cursor", "mirror_expense_cursor"):
+            self.assertIn(key, COLUMNS["company_settings"])
+        from app.models import CompanySettings
+        for key in ("mirror_sale_cursor", "mirror_return_cursor", "mirror_expense_cursor"):
+            self.assertTrue(hasattr(CompanySettings, key))
