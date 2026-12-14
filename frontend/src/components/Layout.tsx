@@ -179,6 +179,12 @@ const navItems: NavItem[] = [
     icon: PackagePlus,
     access: "approvisionnements",
   },
+  {
+    to: "/mouvements-stock",
+    label: "Mouvements de stock",
+    icon: Package,
+    access: "inventaire",
+  },
   { to: "/categories", label: "Catégories", icon: Tags, access: "categories" },
   { to: "/utilisateurs", label: "Utilisateurs", icon: UserCog, access: "admin" },
   {
@@ -219,6 +225,7 @@ const NAV_TINTS: Record<string, string> = {
   "/clients": "bg-orange-600",
   "/produits": "bg-cyan-600",
   "/inventaire": "bg-cyan-500",
+  "/mouvements-stock": "bg-cyan-600",
   "/rapports": "bg-violet-500",
   "/proformas": "bg-violet-600",
   "/comptabilite": "bg-teal-600",
@@ -266,7 +273,7 @@ const navGroups: NavGroup[] = [
   {
     label: "Stocks",
     icon: Package,
-    items: pick("/produits", "/categories", "/inventaire"),
+    items: pick("/produits", "/categories", "/inventaire", "/mouvements-stock"),
   },
   {
     label: "Achats & commandes",
@@ -324,6 +331,7 @@ const pageTitles: Record<string, string> = {
   "/retours": "Retours & avoirs",
   "/produits": "Produits & Stock",
   "/inventaire": "Inventaire",
+  "/mouvements-stock": "Mouvements de stock",
   "/rapports": "Rapports",
   "/proformas": "Devis & factures proforma",
   "/comptabilite": "Comptabilité",
