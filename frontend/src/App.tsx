@@ -16,6 +16,7 @@ import Returns from "./pages/Returns";
 import Caisse from "./pages/Caisse";
 import Banque from "./pages/Banque";
 import Inventaire from "./pages/Inventaire";
+import MouvementsStock from "./pages/MouvementsStock";
 import Comptabilite from "./pages/Comptabilite";
 import AccountingDocuments from "./pages/AccountingDocuments";
 import Paie from "./pages/Paie";
@@ -257,6 +258,14 @@ export default function App() {
           element={
             <PermRoute right="inventaire">
               <Inventaire />
+            </PermRoute>
+          }
+        />
+        <Route
+          path="/mouvements-stock"
+          element={
+            <PermRoute right="inventaire">
+              <MouvementsStock />
             </PermRoute>
           }
         />

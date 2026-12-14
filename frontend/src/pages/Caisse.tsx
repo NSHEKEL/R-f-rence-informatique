@@ -14,7 +14,6 @@ import ZReport, { type ZReportData } from "../components/ZReport";
 import Modal from "../components/Modal";
 import AutomaticDocumentPrint from "../components/AutomaticDocumentPrint";
 import CashExpenses from "../components/CashExpenses";
-import CashProductMovements from "../components/CashProductMovements";
 import GlobalCash from "../components/GlobalCash";
 import { enterFullscreen, leaveFullscreen } from "../lib/fullscreen";
 import { useAuth } from "../context/AuthContext";
@@ -489,7 +488,6 @@ export default function Caisse() {
         </table>{movements.length === 0 && <p className="py-3 text-sm text-slate-500">Aucun mouvement de caisse.</p>}</div>}
       </div>}
 
-      {today && <CashProductMovements session={today} history={history} version={version} />}
       {(today || canFundOthers) && <TreasuryOperations actions={today ? ["expense_create", "correction_in", "correction_out", "transfer_create"] : ["expense_create"]} onApplied={async () => { await refreshTill(); await load(); }} />}
 
       {canClosures && <div className="card p-5">

@@ -76,6 +76,28 @@ def movement_options(db: Session = Depends(get_db), _: User = Depends(require_pe
             "depots": [{"id": row.id, "name": row.name} for row in db.query(Depot).order_by(Depot.name)]}
 
 
+@router.get("/movements/totals")
+def movement_totals(query=Depends(movement_query), db: Session = Depends(get_db), _: User = Depends(require_permission("inventaire"))):
+    """Per-product aggregation of the filtered movements, for the stock
+    movements page: entries, exits and net variation per article."""
+    products: dict = {}
+    for movement in query.all():
+        product = movement.product
+        name = movement.product_name or (product.name if product else "")
+        sku = product.sku if product else ""
+        unit = movement.base_unit or (product.base_unit if product else "") or "pièce"
+        quantity = movement.quantity or 0
+        key = movement.product_id if movement.product_id is not None else (None, name)
+        total = products.setdefault(key, {"product_id": movement.product_id, "product_name": name,
+                                          "sku": sku, "base_unit": unit, "entries": 0, "exits": 0, "net": 0})
+        total["entries"] += max(quantity, 0)
+        total["exits"] += max(-quantity, 0)
+        total["net"] += quantity
+    totals = {key: sum(product[key] for product in products.values()) for key in ("entries", "exits", "net")}
+    return {"products": sorted(products.values(), key=lambda product: product["product_name"].casefold()),
+            "totals": totals}
+
+
 @router.get("/movements", response_model=list[StockMovementOut])
 def list_movements(
     limit: int = 100,
