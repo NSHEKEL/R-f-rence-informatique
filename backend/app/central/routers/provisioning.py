@@ -229,6 +229,15 @@ def mirror(payload: MirrorRequest, db: Session = Depends(get_db)):
         # sales stay readable by the shop.
         row.is_active = False
 
+    # A copy with no sale at all while the shop already sells means the
+    # central database was rebuilt (or never fed): the shop must replay its
+    # history instead of only the rows after its cursor.
+    mirror_was_empty = not db.query(MirrorSale.id).filter(MirrorSale.client_id == client.id).first()
+    if payload.resync_done and installation.resync_requested:
+        installation.resync_requested = False
+    resync = not payload.resync_done and (
+        (mirror_was_empty and len(payload.sales) > 0) or bool(installation.resync_requested)
+    )
     stored = {
         row.reference: row
         for row in db.query(MirrorSale).filter(MirrorSale.client_id == client.id)
@@ -387,7 +396,8 @@ def mirror(payload: MirrorRequest, db: Session = Depends(get_db)):
             },
         )
     _alert_support_requests(db, client, installation, new_requests)
-    return {"status": "ok", "code": mobile_code(db, client), "sales": len(payload.sales), "excluded_operations": excluded_operations}
+    return {"status": "ok", "code": mobile_code(db, client), "sales": len(payload.sales), "excluded_operations": excluded_operations,
+            "resync": resync}
 
 
 def _alert_support_requests(db, client, installation, requests) -> None:

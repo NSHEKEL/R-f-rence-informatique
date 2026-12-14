@@ -417,6 +417,8 @@ class MirrorRequest(BaseModel):
     shop_name: str = ""
     city: str = ""
     address: str = ""
+    # True on the last batch of a history replay: clears the resync request.
+    resync_done: bool = False
 
 
 class LicenseAnswer(BaseModel):
