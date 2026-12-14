@@ -1,0 +1,60 @@
+"""Central rebuilt empty: sync recreates the lost installation and flags it
+for a history replay instead of cutting the shop off."""
+import os
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, ".")
+
+_tmp = tempfile.mkdtemp()
+os.environ["CENTRAL_DATA_DIR"] = _tmp
+os.environ.pop("CENTRAL_DATABASE_URL", None)
+
+from fastapi.testclient import TestClient  # noqa: E402
+from app.central.seed import seed  # noqa: E402
+from app.central.server import app  # noqa: E402
+
+seed()
+client = TestClient(app)
+
+
+class CentralRebuild(unittest.TestCase):
+    def test_sync_recreates_unknown_installation_with_resync_flag(self):
+        uid = "uid-rebuild-test-00000001"
+        answer = client.post("/api/central/public/sync", json={
+            "installation_uid": uid, "token": "tok-x", "version": "2.18.68",
+            "users_count": 2, "plan_code": "entreprise",
+        })
+        self.assertEqual(answer.status_code, 200, answer.text[:300])
+        self.assertTrue(answer.json()["license"])
+
+        from app.central.database import SessionLocal
+        from app.central.models import Installation
+        db = SessionLocal()
+        row = db.query(Installation).filter(Installation.uid == uid).first()
+        self.assertIsNotNone(row)
+        self.assertTrue(row.resync_requested)
+        self.assertEqual(row.token, "tok-x")
+        db.close()
+
+    def test_sync_bad_token_rejected_on_known_installation(self):
+        uid = "uid-rebuild-test-00000002"
+        first = client.post("/api/central/public/sync", json={
+            "installation_uid": uid, "token": "tok-good", "version": "2.18.68",
+        })
+        self.assertEqual(first.status_code, 200, first.text[:200])
+        second = client.post("/api/central/public/sync", json={
+            "installation_uid": uid, "token": "tok-bad", "version": "2.18.68",
+        })
+        self.assertEqual(second.status_code, 401)
+
+    def test_short_uid_still_rejected(self):
+        answer = client.post("/api/central/public/sync", json={
+            "installation_uid": "short", "token": "tok-x",
+        })
+        self.assertEqual(answer.status_code, 404)
+
+
+if __name__ == "__main__":
+    unittest.main()

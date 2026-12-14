@@ -466,7 +466,41 @@ def sync(payload: SyncRequest, request: Request, db: Session = Depends(get_db)):
         .first()
     )
     if installation is None:
-        raise HTTPException(status_code=404, detail="Installation inconnue")
+        # The central database was rebuilt (migration, fresh hosting): rather
+        # than cutting the shop off, re-create its installation on the spot —
+        # the same thing anyone can already do openly through /register — and
+        # flag it so its history replays. The console can then move the client
+        # back to its real formula if the fallback trial is not the right one.
+        if len(payload.installation_uid.strip()) < 16 or not payload.token:
+            raise HTTPException(status_code=404, detail="Installation inconnue")
+        plan = (
+            db.query(Plan).filter(Plan.code == payload.plan_code, Plan.is_active.is_(True)).first()
+            or db.query(Plan).filter(Plan.code == "essai", Plan.is_active.is_(True)).first()
+        )
+        if plan is None:
+            raise HTTPException(status_code=404, detail="Installation inconnue")
+        client = Client(company="Client EasyGest")
+        db.add(client)
+        db.commit()
+        db.refresh(client)
+        license_ = create_license(db, client, plan)
+        installation = Installation(
+            client_id=client.id,
+            license_id=license_.id,
+            uid=payload.installation_uid.strip(),
+            token=payload.token,
+            version=payload.version,
+            users_count=payload.users_count,
+            last_seen=utcnow(),
+            last_sync=utcnow(),
+            last_ip=request.client.host if request.client else "",
+            resync_requested=True,
+        )
+        db.add(installation)
+        db.commit()
+        db.refresh(installation)
+        log(db, None, client, "Installation recréée après perte", "", f"{plan.name} · {installation.uid}")
+        return LicenseAnswer(license=license_answer(db, installation, license_))
     # Constant work either way: an installation only proves itself with the
     # token handed out at registration.
     if not payload.token or payload.token != installation.token:

@@ -313,6 +313,9 @@ class SyncRequest(BaseModel):
     token: str
     version: str = ""
     users_count: int = 0
+    # Formula the shop already had, used only if its installation must be
+    # re-created after the central database was rebuilt.
+    plan_code: str = ""
 
 
 class MirrorUserIn(BaseModel):

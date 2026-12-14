@@ -513,6 +513,7 @@ def synchronise(db: Session, quiet: bool = False) -> LicenseView:
                 "token": row.token,
                 "version": APP_VERSION,
                 "users_count": users_count,
+                "plan_code": row.plan_code or "",
             },
         )
     except CentralError as exc:
