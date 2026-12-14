@@ -147,7 +147,13 @@ jobs:
           body: |
             **EasyGest — gestion de vente et de stock.**
             
-            ### Performance et mouvements 2.18.68
+            ### Central reconstruit 2.18.69
+
+- **Reconnexion automatique des magasins** : si le serveur central a perdu la fiche de l'installation (base reconstruite), la synchronisation la recrée tout seul — plus aucune manipulation ;
+- **Remontée de l'historique** : la copie centrale vide est détectée et le magasin renvoie automatiquement les 120 derniers jours de ventes, retours et dépenses jusqu'au rattrapage ;
+- La boutique envoie sa formule à chaque synchronisation pour être recréée avec la bonne formule.
+
+### Performance et mouvements 2.18.68
             - Postes clients plus fluides : la copie vers le serveur central
               n'envoie plus que les nouvelles ventes, retours et dépenses au lieu
               de tout renvoyer après chaque vente. Le PC serveur est libéré pour
