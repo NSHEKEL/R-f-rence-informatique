@@ -194,6 +194,8 @@ def sales(
             "provisional": bool(row.provisional),
             "date": row.date.isoformat() if row.date else "",
             "total": row.total,
+            "returned_total": row.returned_total or 0,
+            "net_total": (row.total or 0) - (row.returned_total or 0),
             "status": row.status,
             "payment_method": row.payment_method,
             "customer": row.customer,

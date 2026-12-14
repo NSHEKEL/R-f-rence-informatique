@@ -263,6 +263,7 @@ class MirrorSale(Base):
     reference = Column(String, nullable=False, index=True)
     date = Column(DateTime, nullable=True, index=True)
     total = Column(Float, default=0)
+    returned_total = Column(Float, default=0)
     status = Column(String, default="")
     payment_method = Column(String, default="")
     customer = Column(String, default="")

@@ -52,6 +52,7 @@ def _sales(db: Session) -> list[dict]:
                 "operation_id": sale.client_id,
                 "date": sale.date.isoformat() if sale.date else None,
                 "total": sale.total or 0,
+                "returned_total": sale.returned_total or 0,
                 "status": sale.status or "",
                 "payment_method": sale.payment_method or "",
                 "customer": sale.customer.name if sale.customer else "",
