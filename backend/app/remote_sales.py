@@ -55,38 +55,54 @@ def _delta_rows(db: Session, model, cursor: int):
     )
 
 
+def _sale_copy(sale) -> dict:
+    seller = sale.created_by
+    return {
+        "reference": sale.reference,
+        "operation_id": sale.client_id,
+        "date": sale.date.isoformat() if sale.date else None,
+        "total": sale.total or 0,
+        "status": sale.status or "",
+        "payment_method": sale.payment_method or "",
+        "customer": sale.customer.name if sale.customer else "",
+        "seller": seller.name if seller else "",
+        "seller_email": seller.email if seller else "",
+        "items": [
+            {
+                "name": item.product_name,
+                "quantity": item.quantity,
+                "unit_price": item.unit_price,
+                "subtotal": item.subtotal,
+            }
+            for item in sale.items
+        ],
+    }
+
+
 def _sales(db: Session, cursor: int = 0) -> tuple[list[dict], int]:
     rows = _delta_rows(db, Sale, cursor)
     max_id = rows[-1].id if rows else cursor
-    copies = []
-    for sale in rows:
-        seller = sale.created_by
-        copies.append(
-            {
-                "reference": sale.reference,
-                "operation_id": sale.client_id,
-                "date": sale.date.isoformat() if sale.date else None,
-                "total": sale.total or 0,
-                "status": sale.status or "",
-                "payment_method": sale.payment_method or "",
-                "customer": sale.customer.name if sale.customer else "",
-                "seller": seller.name if seller else "",
-                "seller_email": seller.email if seller else "",
-                "items": [
-                    {
-                        "name": item.product_name,
-                        "quantity": item.quantity,
-                        "unit_price": item.unit_price,
-                        "subtotal": item.subtotal,
-                    }
-                    for item in sale.items
-                ],
-            }
-        )
-    return copies, max_id
+    return [_sale_copy(sale) for sale in rows], max_id
 
 
-def _returns(db: Session, cursor: int = 0) -> tuple[list[dict], int]:
+
+
+def _with_parent_sales(sales: list[dict], return_rows) -> list[dict]:
+    """Re-send the ticket of every return in the batch, however old it is.
+
+    A return rewrites its ticket (returned amounts, cancellation): without
+    this, a ticket copied long ago would keep its original amounts on the
+    central mirror forever, while the phone already shows the credit note.
+    """
+    sent = {copy["reference"] for copy in sales}
+    for credit in return_rows:
+        parent = credit.sale
+        if parent is not None and parent.reference not in sent:
+            sales.append(_sale_copy(parent))
+            sent.add(parent.reference)
+    return sales
+
+def _returns(db: Session, cursor: int = 0, include_rows: bool = False):
     rows = _delta_rows(db, SaleReturn, cursor)
     max_id = rows[-1].id if rows else cursor
     copies = []
@@ -114,6 +130,8 @@ def _returns(db: Session, cursor: int = 0) -> tuple[list[dict], int]:
                 ],
             }
         )
+    if include_rows:
+        return copies, max_id, rows
     return copies, max_id
 
 
@@ -250,7 +268,8 @@ def push(db: Session) -> dict:
     if expense_cursor == 0:
         expense_cursor = _initial_cursor(Expense)
     sales, sale_max = _sales(db, sale_cursor)
-    returns, return_max = _returns(db, return_cursor)
+    returns, return_max, return_rows = _returns(db, return_cursor, include_rows=True)
+    sales = _with_parent_sales(sales, return_rows)
     expenses, expense_max = _expenses(db, expense_cursor)
     answer = licensing._post(  # noqa: SLF001 - same module family
         f"{base}/api/central/public/mirror",

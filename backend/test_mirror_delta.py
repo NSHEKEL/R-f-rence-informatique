@@ -90,3 +90,19 @@ class MirrorDelta(unittest.TestCase):
         since = datetime.now() - timedelta(days=remote_sales.MIRROR_DAYS)
         first = db.query(sqlfunc.min(Sale.id)).filter(Sale.date >= since).scalar()
         self.assertIsNone(first)
+
+    def test_return_resends_its_parent_sale(self):
+        db = make_db()
+        parent = add_sale(db)
+        db.add(SaleReturn(reference="AV-P-1", sale_id=parent.id, date=datetime.now(), total=400))
+        db.commit()
+        # The cursor already passed the sale: the batch would not contain it.
+        copies, _ = remote_sales._sales(db, parent.id + 100)
+        self.assertEqual([c for c in copies if c["reference"] == parent.reference], [])
+        returns, _, rows = remote_sales._returns(db, 0, include_rows=True)
+        merged = remote_sales._with_parent_sales(copies, rows)
+        self.assertIn(parent.reference, {c["reference"] for c in merged})
+        # A parent already in the batch is not duplicated.
+        copies2, _ = remote_sales._sales(db, 0)
+        merged2 = remote_sales._with_parent_sales(copies2, rows)
+        self.assertEqual(len([c for c in merged2 if c["reference"] == parent.reference]), 1)
