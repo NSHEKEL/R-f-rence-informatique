@@ -329,6 +329,7 @@ class MirrorSaleIn(BaseModel):
     operation_id: Optional[str] = Field(default=None, max_length=64)
     date: Optional[datetime] = None
     total: float = 0
+    returned_total: float = 0
     status: str = ""
     payment_method: str = ""
     customer: str = ""

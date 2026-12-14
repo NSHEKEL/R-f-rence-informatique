@@ -270,6 +270,7 @@ def mirror(payload: MirrorRequest, db: Session = Depends(get_db)):
         row.reference = sale.reference
         row.date = _naive(sale.date)
         row.total = sale.total
+        row.returned_total = sale.returned_total or 0
         row.status = sale.status
         row.payment_method = sale.payment_method
         row.customer = sale.customer
