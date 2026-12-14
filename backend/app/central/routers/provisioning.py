@@ -190,6 +190,60 @@ def register(
     )
 
 
+_updates_cache: dict = {"at": 0.0, "payload": None}
+
+
+@router.get("/updates/latest")
+def updates_latest():
+    """Relay of the GitHub latest-release metadata.
+
+    Some shop networks cannot reach GitHub at all, while the central server
+    stays reachable — the synchronization proves it. The installer download
+    itself keeps its direct address: only the small version check is relayed.
+    Answers are cached ten minutes to spare the GitHub quota.
+    """
+    import time as _time
+    import urllib.error
+    import urllib.request
+
+    if _updates_cache["payload"] is not None and _time.time() - _updates_cache["at"] < 600:
+        return _updates_cache["payload"]
+    headers = {"User-Agent": "EasyGest-central", "Accept": "application/vnd.github+json"}
+    # The tag comes from the release page redirect, which has no quota; the
+    # API only provides the notes, best effort (60 requests/hour per address).
+    page = urllib.request.Request(
+        "https://github.com/NSHEKEL/R-f-rence-informatique/releases/latest",
+        headers=headers, method="HEAD",
+    )
+    try:
+        with urllib.request.urlopen(page, timeout=20) as response:
+            final = response.geturl()
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        raise HTTPException(status_code=502, detail=f"GitHub injoignable : {exc}") from exc
+    marker = "/releases/tag/"
+    if marker not in final:
+        raise HTTPException(status_code=502, detail="Aucune version publiée")
+    tag = final.split(marker, 1)[1].split("?", 1)[0].split("/", 1)[0]
+    notes = ""
+    published_at = ""
+    api = urllib.request.Request(
+        "https://api.github.com/repos/NSHEKEL/R-f-rence-informatique/releases/latest",
+        headers=headers,
+    )
+    try:
+        with urllib.request.urlopen(api, timeout=15) as response:
+            release = json.loads(response.read().decode("utf-8"))
+        if str(release.get("tag_name", "")) == tag:
+            notes = str(release.get("body", "") or "")
+            published_at = str(release.get("published_at", "") or "")
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+        pass
+    payload = {"version": tag, "notes": notes, "published_at": published_at}
+    _updates_cache["at"] = _time.time()
+    _updates_cache["payload"] = payload
+    return payload
+
+
 @router.post("/mirror")
 def mirror(payload: MirrorRequest, db: Session = Depends(get_db)):
     """Read-only copy pushed by a shop for consultation from a phone."""
