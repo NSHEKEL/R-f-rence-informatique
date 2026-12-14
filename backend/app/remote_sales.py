@@ -237,7 +237,11 @@ def push(db: Session) -> dict:
 
     def _initial_cursor(model):
         first = db.query(_func.min(model.id)).filter(model.date >= since).scalar()
-        return max(0, (first or 0) - 1)
+        if first is None:
+            # Nothing inside the window: the table is empty or dormant, so the
+            # copy starts at the newest row instead of replaying the whole history.
+            return db.query(_func.max(model.id)).scalar() or 0
+        return max(0, first - 1)
 
     if sale_cursor == 0:
         sale_cursor = _initial_cursor(Sale)

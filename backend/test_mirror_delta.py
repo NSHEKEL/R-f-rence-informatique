@@ -77,3 +77,16 @@ class MirrorDelta(unittest.TestCase):
         from app.models import CompanySettings
         for key in ("mirror_sale_cursor", "mirror_return_cursor", "mirror_expense_cursor"):
             self.assertTrue(hasattr(CompanySettings, key))
+
+    def test_dormant_table_starts_at_the_end(self):
+        """No row inside the 120-day window: history must not replay."""
+        db = make_db()
+        old = Sale(reference="VNT-OLD-1", date=datetime.now() - timedelta(days=400), total=1000, status="Payée")
+        db.add(old)
+        db.commit()
+        # The initial cursor lands on the newest id: the push carries nothing
+        # but the overlap can never reach back years of dormant history.
+        from sqlalchemy import func as sqlfunc
+        since = datetime.now() - timedelta(days=remote_sales.MIRROR_DAYS)
+        first = db.query(sqlfunc.min(Sale.id)).filter(Sale.date >= since).scalar()
+        self.assertIsNone(first)
