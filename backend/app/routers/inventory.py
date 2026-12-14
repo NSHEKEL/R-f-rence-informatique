@@ -3,7 +3,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session, defer
 
 from ..database import get_db
 from ..models import Depot, Notification, Product, StockMovement, User
@@ -80,9 +80,17 @@ def movement_options(db: Session = Depends(get_db), _: User = Depends(require_pe
 def movement_totals(query=Depends(movement_query), db: Session = Depends(get_db), _: User = Depends(require_permission("inventaire"))):
     """Per-product aggregation of the filtered movements, for the stock
     movements page: entries, exits and net variation per article."""
+    # Products are loaded once, without their images: eager loading would
+    # duplicate the heavy data URLs in every row of the result.
+    movements = query.all()
+    product_ids = [movement.product_id for movement in movements if movement.product_id is not None]
+    catalog = {
+        product.id: product
+        for product in db.query(Product).options(defer(Product.image)).filter(Product.id.in_(set(product_ids))).all()
+    }
     products: dict = {}
-    for movement in query.options(joinedload(StockMovement.product), joinedload(StockMovement.created_by)).all():
-        product = movement.product
+    for movement in movements:
+        product = catalog.get(movement.product_id) if movement.product_id is not None else None
         name = movement.product_name or (product.name if product else "")
         sku = product.sku if product else ""
         unit = movement.base_unit or (product.base_unit if product else "") or "pièce"
