@@ -147,6 +147,18 @@ jobs:
           body: |
             **EasyGest — gestion de vente et de stock.**
             
+            ### Performance et mouvements 2.18.68
+            - Postes clients plus fluides : la copie vers le serveur central
+              n'envoie plus que les nouvelles ventes, retours et dépenses au lieu
+              de tout renvoyer après chaque vente. Le PC serveur est libéré pour
+              les caisses du magasin.
+            - Application mobile : chaque vente affiche le net réellement conservé.
+              En ouvrant la vente : montant initial, montant retourné et net,
+              sans double déduction — les calculs du PC sont inchangés.
+            - Les mouvements de stock ont leur propre page dans le menu Stocks
+              (période, entrées/sorties, totaux par article, historique) :
+              la caisse ne mélange plus argent et articles.
+            
             ### Réseau et mobile 2.18.67
             - « Devenir le serveur principal » dans Réseau & postes : le nouveau PC
               récupère une copie vérifiée, l'ancien serveur arrête les ventes pendant
