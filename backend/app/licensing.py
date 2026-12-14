@@ -513,9 +513,22 @@ def synchronise(db: Session, quiet: bool = False) -> LicenseView:
                 "token": row.token,
                 "version": APP_VERSION,
                 "users_count": users_count,
+                "plan_code": row.plan_code or "",
             },
         )
     except CentralError as exc:
+        if "Installation inconnue" in str(exc):
+            # The central server lost this installation (rebuilt database,
+            # migration): re-register it with the same identity and formula
+            # instead of leaving the shop cut off from its copy forever.
+            try:
+                return _reregister(db, row, base)
+            except CentralError as register_exc:
+                row.last_error = str(register_exc)
+                db.commit()
+                if quiet:
+                    return current(db)
+                raise
         # A short outage must not stop the shop: keep the signed copy.
         row.last_error = str(exc)
         db.commit()
@@ -523,6 +536,26 @@ def synchronise(db: Session, quiet: bool = False) -> LicenseView:
             return current(db)
         raise
     return _store(db, url=base, answer=answer)
+
+
+def _reregister(db: Session, row: LicenseState, base: str) -> LicenseView:
+    """Re-create the installation on the central server, same uid and plan."""
+    from .models import CompanySettings, User
+
+    company = db.query(CompanySettings).first()
+    return register(
+        db,
+        url=base,
+        plan_code=row.plan_code or "essai",
+        company=(company.name if company and company.name else "") or row.client_name or "Client EasyGest",
+        phone=(company.phone if company else "") or "",
+        email=(company.email if company else "") or "",
+        address=(company.address if company else "") or "",
+        city="",
+        rccm=(company.rccm if company else "") or "",
+        installation_name=(company.name if company else "") or "",
+        users_count=db.query(User).filter(User.is_active.is_(True)).count(),
+    )
 
 
 # -------------------------------------------------------------- enforcement

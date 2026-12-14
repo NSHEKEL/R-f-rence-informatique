@@ -37,6 +37,10 @@ _scheduled = False
 # can then jump to the highest id sent without ever skipping one.
 CURSOR_OVERLAP = 30
 
+# Upper bound of catch-up batches replayed in one go after a central resync
+# (a few hundred rows per batch, so this covers years of activity).
+RESYNC_MAX_BATCHES = 600
+
 
 def _delta_rows(db: Session, model, cursor: int):
     """Rows not copied yet (plus a small overlap), oldest first.
@@ -218,7 +222,37 @@ def _support_requests(db: Session) -> list[dict]:
 
 
 def push(db: Session) -> dict:
-    """Send accounts and recent sales; returns the shop's phone code."""
+    """Send accounts and recent sales; returns the shop's phone code.
+
+    When the central copy was rebuilt empty (new database), it answers
+    ``resync`` and the cursors are rewound so the whole 120-day window is
+    replayed, batch after batch, until the copy catches up.
+    """
+    answer = _push_once(db)
+    if not answer.get("resync"):
+        return answer
+    cursors = db.query(CompanySettings).first()
+    if cursors is None:
+        return answer
+    cursors.mirror_sale_cursor = 0
+    cursors.mirror_return_cursor = 0
+    cursors.mirror_expense_cursor = 0
+    db.commit()
+    for _ in range(RESYNC_MAX_BATCHES):
+        before = (cursors.mirror_sale_cursor, cursors.mirror_return_cursor, cursors.mirror_expense_cursor)
+        answer = _push_once(db)
+        position = (cursors.mirror_sale_cursor, cursors.mirror_return_cursor, cursors.mirror_expense_cursor)
+        if position == before:
+            # The copy caught up: nothing advanced any more. Tell the central
+            # server so it drops its resync request — one last batch marked
+            # resync_done, small because the cursors already sit at the top.
+            answer = _push_once(db, resync_done=True)
+            break
+        time.sleep(0.2)
+    return answer
+
+
+def _push_once(db: Session, resync_done: bool = False) -> dict:
     row = licensing.state(db)
     if row is None or not row.token:
         raise licensing.CentralError("Cette installation n'est pas enregistrée.")
@@ -288,6 +322,7 @@ def push(db: Session) -> dict:
             "shop_name": (company.name if company else "") or "",
             "city": (company.city if company else "") or "",
             "address": (company.address if company else "") or "",
+            "resync_done": resync_done,
         },
     )
     accepted = answer.get("excluded_operations", [])

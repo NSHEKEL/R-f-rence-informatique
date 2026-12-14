@@ -153,6 +153,7 @@ ADDED_COLUMNS: dict[str, dict[str, str]] = {
         "address": "VARCHAR DEFAULT ''",
         "manager": "VARCHAR DEFAULT ''",
         "is_active": "BOOLEAN DEFAULT TRUE",
+        "resync_requested": "BOOLEAN DEFAULT FALSE",
     },
     "mirror_sales": {"installation_uid": "VARCHAR DEFAULT ''", "operation_id": "VARCHAR(64)", "provisional": "BOOLEAN DEFAULT FALSE", "offline_original": "TEXT DEFAULT ''", "excluded": "BOOLEAN DEFAULT FALSE", "exclusion": "TEXT DEFAULT ''", "returned_total": "FLOAT DEFAULT 0"},
     "mirror_returns": {"installation_uid": "VARCHAR DEFAULT ''"},
