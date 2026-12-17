@@ -611,8 +611,12 @@ def sync(payload: SyncRequest, request: Request, db: Session = Depends(get_db)):
     if payload.users_count:
         installation.users_count = payload.users_count
     client = installation.client
-    if payload.company.strip() and (
-        not client.company.strip() or client.company.strip() == "Client EasyGest"
+    # « EasyGest » is the untouched default of the shop settings: it carries
+    # no information, so it neither writes nor protects a name.
+    generic = {"", "Client EasyGest", "EasyGest"}
+    if (
+        payload.company.strip() not in generic
+        and client.company.strip() in generic
     ):
         client.company = payload.company.strip()
     db.commit()
