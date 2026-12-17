@@ -492,11 +492,16 @@ def register(
     )
 
 
-def _company_name(db: Session) -> str:
+def _company_name(db: Session, row: "LicenseState") -> str:
+    """Best public name of this shop: the one in the settings when it was
+    actually filled in, otherwise the one typed at registration."""
     from .models import CompanySettings
 
-    row = db.query(CompanySettings).first()
-    return (row.name or "").strip() if row else ""
+    settings = db.query(CompanySettings).first()
+    name = (settings.name or "").strip() if settings else ""
+    if name and name != "EasyGest":
+        return name
+    return (row.client_name or "").strip() or name
 
 
 def synchronise(db: Session, quiet: bool = False) -> LicenseView:
@@ -521,7 +526,7 @@ def synchronise(db: Session, quiet: bool = False) -> LicenseView:
                 "version": APP_VERSION,
                 "users_count": users_count,
                 "plan_code": row.plan_code or "",
-                "company": _company_name(db),
+                "company": _company_name(db, row),
             },
         )
     except CentralError as exc:

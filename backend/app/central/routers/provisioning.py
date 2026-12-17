@@ -610,6 +610,11 @@ def sync(payload: SyncRequest, request: Request, db: Session = Depends(get_db)):
         installation.version = payload.version
     if payload.users_count:
         installation.users_count = payload.users_count
+    client = installation.client
+    if payload.company.strip() and (
+        not client.company.strip() or client.company.strip() == "Client EasyGest"
+    ):
+        client.company = payload.company.strip()
     db.commit()
 
     license_ = (
