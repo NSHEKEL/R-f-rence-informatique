@@ -49,6 +49,28 @@ class CentralRebuild(unittest.TestCase):
         })
         self.assertEqual(second.status_code, 401)
 
+    def test_sync_after_mirror_recovery_applies_asserted_plan(self):
+        uid = "uid-rebuild-plan-00000004"
+        mirror = client.post("/api/central/public/mirror", json={
+            "installation_uid": uid, "token": "tok-p",
+            "users": [], "sales": [], "returns": [], "expenses": [],
+        })
+        self.assertEqual(mirror.status_code, 200, mirror.text[:200])
+        sync = client.post("/api/central/public/sync", json={
+            "installation_uid": uid, "token": "tok-p",
+            "plan_code": "entreprise", "version": "2.18.70",
+        })
+        self.assertEqual(sync.status_code, 200, sync.text[:200])
+
+        from app.central.database import SessionLocal
+        from app.central.models import Installation, License, Plan
+        db = SessionLocal()
+        row = db.query(Installation).filter(Installation.uid == uid).first()
+        license_ = db.query(License).filter(License.id == row.license_id).first()
+        plan = db.query(Plan).filter(Plan.id == license_.plan_id).first()
+        self.assertEqual(plan.code, "entreprise")
+        db.close()
+
     def test_short_uid_still_rejected(self):
         answer = client.post("/api/central/public/sync", json={
             "installation_uid": "short", "token": "tok-x",
