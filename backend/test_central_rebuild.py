@@ -71,6 +71,58 @@ class CentralRebuild(unittest.TestCase):
         self.assertEqual(plan.code, "entreprise")
         db.close()
 
+    def test_plan_correction_survives_replay_completion(self):
+        uid = "uid-rebuild-plan-00000005"
+        client.post("/api/central/public/mirror", json={
+            "installation_uid": uid, "token": "tok-q",
+            "users": [], "sales": [], "returns": [], "expenses": [],
+        })
+        # Replay ends long before the next check-in: the flag clears.
+        from app.central.database import SessionLocal
+        from app.central.models import Installation, License, Plan
+        db = SessionLocal()
+        row = db.query(Installation).filter(Installation.uid == uid).first()
+        row.resync_requested = False
+        db.commit()
+        db.close()
+
+        sync = client.post("/api/central/public/sync", json={
+            "installation_uid": uid, "token": "tok-q", "plan_code": "entreprise",
+        })
+        self.assertEqual(sync.status_code, 200, sync.text[:200])
+        db = SessionLocal()
+        row = db.query(Installation).filter(Installation.uid == uid).first()
+        license_ = db.query(License).filter(License.id == row.license_id).first()
+        plan = db.query(Plan).filter(Plan.id == license_.plan_id).first()
+        self.assertEqual(plan.code, "entreprise")
+        self.assertFalse(row.plan_recovery_pending)
+        db.close()
+
+    def test_plan_correction_never_overrides_suspended_license(self):
+        uid = "uid-rebuild-plan-00000006"
+        client.post("/api/central/public/mirror", json={
+            "installation_uid": uid, "token": "tok-r",
+            "users": [], "sales": [], "returns": [], "expenses": [],
+        })
+        from app.central.database import SessionLocal
+        from app.central.models import Installation, License
+        db = SessionLocal()
+        row = db.query(Installation).filter(Installation.uid == uid).first()
+        first_license = row.license_id
+        license_ = db.query(License).filter(License.id == first_license).first()
+        license_.status = "suspended"
+        db.commit()
+        db.close()
+
+        client.post("/api/central/public/sync", json={
+            "installation_uid": uid, "token": "tok-r", "plan_code": "entreprise",
+        })
+        db = SessionLocal()
+        row = db.query(Installation).filter(Installation.uid == uid).first()
+        self.assertEqual(row.license_id, first_license)
+        self.assertTrue(row.plan_recovery_pending)
+        db.close()
+
     def test_short_uid_still_rejected(self):
         answer = client.post("/api/central/public/sync", json={
             "installation_uid": "short", "token": "tok-x",

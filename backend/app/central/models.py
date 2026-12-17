@@ -204,6 +204,7 @@ class Installation(Base):
     users_count = Column(Integer, default=0)
     last_seen = Column(DateTime, nullable=True)
     resync_requested = Column(Boolean, default=False)
+    plan_recovery_pending = Column(Boolean, default=False)
     last_sync = Column(DateTime, nullable=True)
     cash_balances = Column(Text, default="{}")
     last_ip = Column(String, default="")

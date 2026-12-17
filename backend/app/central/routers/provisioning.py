@@ -28,6 +28,7 @@ from ..models import (
     MirrorUser,
     MobileOperation,
     Plan,
+    STATUS_ACTIVE,
 )
 from ..schemas import (
     LicenseAnswer,
@@ -562,6 +563,7 @@ def _recreate_installation(
         last_sync=utcnow(),
         last_ip=ip,
         resync_requested=True,
+        plan_recovery_pending=True,
     )
     db.add(installation)
     db.commit()
@@ -614,30 +616,30 @@ def sync(payload: SyncRequest, request: Request, db: Session = Depends(get_db)):
     )
     if license_ is None:
         raise HTTPException(status_code=404, detail="Aucune licence")
-    # An installation recovered through the mirror (the « Activer / actualiser »
-    # button) starts on the fallback trial because the mirror knows nothing of
-    # formulas. The sync does: while the recovery is fresh, move the licence to
-    # the formula the shop asserts instead of leaving it to the trial cutoff.
-    if (
-        installation.resync_requested
-        and payload.plan_code
-        and license_.plan_id
-        != (
-            db.query(Plan.id)
-            .filter(Plan.code == payload.plan_code, Plan.is_active.is_(True))
-            .scalar()
-            or license_.plan_id
-        )
-    ):
-        plan = (
-            db.query(Plan)
-            .filter(Plan.code == payload.plan_code, Plan.is_active.is_(True))
-            .first()
-        )
-        if plan is not None:
-            license_ = create_license(db, installation.client, plan)
-            installation.license_id = license_.id
+    # An installation recovered after the central loss starts on the fallback
+    # trial because neither the mirror nor the re-created row knows the real
+    # formula. The shop does, and says it at every check-in: apply it once,
+    # whenever the first sync after the recovery arrives — the history replay
+    # usually ends long before that, so resync_requested cannot be the signal.
+    # Never when the console has acted on the licence in between (suspended,
+    # revoked, or already moved to the right formula): the vendor stays in
+    # control.
+    if installation.plan_recovery_pending and license_.status == STATUS_ACTIVE:
+        if not payload.plan_code:
+            installation.plan_recovery_pending = False
             db.commit()
+        else:
+            plan = (
+                db.query(Plan)
+                .filter(Plan.code == payload.plan_code, Plan.is_active.is_(True))
+                .first()
+            )
+            if plan is not None:
+                installation.plan_recovery_pending = False
+                if plan.id != license_.plan_id:
+                    license_ = create_license(db, installation.client, plan)
+                    installation.license_id = license_.id
+                db.commit()
     return LicenseAnswer(license=license_answer(db, installation, license_))
 
 
