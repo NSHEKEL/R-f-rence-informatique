@@ -529,6 +529,7 @@ def _recreate_installation(
     version: str = "",
     users_count: int = 0,
     ip: str = "",
+    company: str = "",
 ) -> Installation | None:
     """Re-create a lost installation on the spot, same uid and token.
 
@@ -547,7 +548,7 @@ def _recreate_installation(
     )
     if plan is None:
         return None
-    client = Client(company="Client EasyGest")
+    client = Client(company=company.strip() or "Client EasyGest")
     db.add(client)
     db.commit()
     db.refresh(client)
@@ -589,6 +590,7 @@ def sync(payload: SyncRequest, request: Request, db: Session = Depends(get_db)):
             version=payload.version,
             users_count=payload.users_count,
             ip=request.client.host if request.client else "",
+            company=payload.company,
         )
         if installation is None:
             raise HTTPException(status_code=404, detail="Installation inconnue")
