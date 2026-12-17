@@ -323,11 +323,17 @@ def mirror(payload: MirrorRequest, db: Session = Depends(get_db)):
             row.excluded = True
         excluded_operations.append(operation_id)
     new_sales = []
+    collisions = []
     for sale in payload.sales:
         row = by_operation.get((installation.uid, sale.operation_id)) if sale.operation_id else None
         row = row or stored.get(sale.reference)
         if row and row.operation_id and sale.operation_id and (row.operation_id != sale.operation_id or row.installation_uid != installation.uid):
-            raise HTTPException(409, "Référence déjà liée à une autre opération ; copie originale conservée")
+            # Two different operations share one reference (offline sales on
+            # several posts, renumbered after a restore): the original copy
+            # stays, the newcomer is skipped — but one bad apple must never
+            # reject the whole batch, which is what blocked every copy.
+            collisions.append(sale.reference)
+            continue
         if row is None:
             row = MirrorSale(client_id=client.id, reference=sale.reference)
             db.add(row)
@@ -460,7 +466,7 @@ def mirror(payload: MirrorRequest, db: Session = Depends(get_db)):
             },
         )
     _alert_support_requests(db, client, installation, new_requests)
-    return {"status": "ok", "code": mobile_code(db, client), "sales": len(payload.sales), "excluded_operations": excluded_operations,
+    return {"status": "ok", "code": mobile_code(db, client), "sales": len(payload.sales), "excluded_operations": excluded_operations, "collisions": collisions,
             "resync": resync}
 
 

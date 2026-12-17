@@ -123,6 +123,33 @@ class CentralRebuild(unittest.TestCase):
         self.assertTrue(row.plan_recovery_pending)
         db.close()
 
+    def test_reference_collision_skips_row_but_accepts_batch(self):
+        uid = "uid-collision-test-0000007"
+        client.post("/api/central/public/mirror", json={
+            "installation_uid": uid, "token": "tok-c", "users": [],
+            "sales": [{"reference": "VNT-1", "operation_id": "op-a", "total": 100}],
+            "returns": [], "expenses": [],
+        })
+        answer = client.post("/api/central/public/mirror", json={
+            "installation_uid": uid, "token": "tok-c", "users": [],
+            "sales": [
+                {"reference": "VNT-1", "operation_id": "op-b", "total": 999},
+                {"reference": "VNT-2", "operation_id": "op-c", "total": 200},
+            ],
+            "returns": [], "expenses": [],
+        })
+        self.assertEqual(answer.status_code, 200, answer.text[:300])
+        self.assertEqual(answer.json()["collisions"], ["VNT-1"])
+
+        from app.central.database import SessionLocal
+        from app.central.models import MirrorSale
+        db = SessionLocal()
+        rows = db.query(MirrorSale).filter_by(reference="VNT-1").all()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0].total, 100)
+        self.assertIsNotNone(db.query(MirrorSale).filter_by(reference="VNT-2").first())
+        db.close()
+
     def test_short_uid_still_rejected(self):
         answer = client.post("/api/central/public/sync", json={
             "installation_uid": "short", "token": "tok-x",
