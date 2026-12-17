@@ -316,6 +316,8 @@ class SyncRequest(BaseModel):
     # Formula the shop already had, used only if its installation must be
     # re-created after the central database was rebuilt.
     plan_code: str = ""
+    # Shop name, same use: the re-created client is not « Client EasyGest ».
+    company: str = ""
 
 
 class MirrorUserIn(BaseModel):

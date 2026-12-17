@@ -492,6 +492,13 @@ def register(
     )
 
 
+def _company_name(db: Session) -> str:
+    from .models import CompanySettings
+
+    row = db.query(CompanySettings).first()
+    return (row.name or "").strip() if row else ""
+
+
 def synchronise(db: Session, quiet: bool = False) -> LicenseView:
     """Ask the central server what this installation may do."""
     row = state(db)
@@ -514,6 +521,7 @@ def synchronise(db: Session, quiet: bool = False) -> LicenseView:
                 "version": APP_VERSION,
                 "users_count": users_count,
                 "plan_code": row.plan_code or "",
+                "company": _company_name(db),
             },
         )
     except CentralError as exc:
