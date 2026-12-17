@@ -56,5 +56,24 @@ class CentralRebuild(unittest.TestCase):
         self.assertEqual(answer.status_code, 404)
 
 
+    def test_mirror_recreates_unknown_installation_and_returns_code(self):
+        uid = "uid-rebuild-mirror-00000003"
+        answer = client.post("/api/central/public/mirror", json={
+            "installation_uid": uid, "token": "tok-m",
+            "users": [{"email": "vendeur@shop.ci", "name": "Vendeur"}],
+            "sales": [], "returns": [], "expenses": [],
+        })
+        self.assertEqual(answer.status_code, 200, answer.text[:300])
+        self.assertTrue(answer.json()["code"])
+
+        from app.central.database import SessionLocal
+        from app.central.models import Installation
+        db = SessionLocal()
+        row = db.query(Installation).filter(Installation.uid == uid).first()
+        self.assertIsNotNone(row)
+        self.assertTrue(row.resync_requested)
+        db.close()
+
+
 if __name__ == "__main__":
     unittest.main()
