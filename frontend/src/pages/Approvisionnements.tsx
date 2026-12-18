@@ -573,15 +573,27 @@ export default function Approvisionnements() {
             </div>
           </div>
 
-          <div className="space-y-2">
+          <div className="space-y-2 overflow-x-auto pb-1">
             <ProductSearch products={products} placeholder="Scanner un code article, variante ou conditionnement" onPick={(product) => {
               const packaging = product.packagings?.find((item) => item.id === product.packaging_id);
               setLines((previous) => [...previous, { product_id: product.id, packaging_id: packaging?.id, quantity: packaging?.factor || 1, unit_cost: packaging?.purchase_price != null ? packaging.purchase_price / packaging.factor : product.purchase_price }]);
             }} />
-            {lines.map((l, index) => (
-              <div key={index} className="flex flex-wrap items-end gap-2">
-                <div className="min-w-[220px] flex-1">
-                  <label className="label">Article</label>
+            {lines.length > 0 && (
+              <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-slate-500">
+                <span className="w-56 shrink-0">Article</span>
+                <span className="w-40 shrink-0">Conditionnement</span>
+                <span className="w-52 shrink-0">Quantité</span>
+                <span className="w-32 shrink-0">Coût unitaire</span>
+                <span className="w-28 shrink-0 text-right">Sous-total</span>
+                <span className="w-8 shrink-0" />
+              </div>
+            )}
+            {lines.map((l, index) => {
+              const product = products.find((p) => p.id === l.product_id);
+              const packagings = product?.packagings?.filter((p) => p.active) ?? [];
+              return (
+              <div key={index} className="flex items-center gap-2">
+                <div className="w-56 shrink-0">
                   <select
                     className="input"
                     value={l.product_id ?? ""}
@@ -595,18 +607,23 @@ export default function Approvisionnements() {
                     ))}
                   </select>
                 </div>
-                <div className="w-24">
-                  <label className="label">Qté</label>
-                  {products.find((p) => p.id === l.product_id)?.packagings?.some((p) => p.active) && <select className="input mb-1" aria-label="Conditionnement acheté" value={l.packaging_id ?? ""} onChange={(e) => {
-                    const product = products.find((p) => p.id === l.product_id)!;
-                    const packaging = product.packagings?.find((p) => p.id === Number(e.target.value));
-                    updateLine(index, { packaging_id: packaging?.id, quantity: packaging?.factor || 1, unit_cost: packaging?.purchase_price != null ? packaging.purchase_price / packaging.factor : product.purchase_price });
-                  }}><option value="">Principal</option>{products.find((p) => p.id === l.product_id)?.packagings?.filter((p) => p.active).map((p) => <option key={p.id} value={p.id}>{p.name} (×{p.factor})</option>)}</select>}
-                  {products.find((p) => p.id === l.product_id) && withPackaging(products.find((p) => p.id === l.product_id)!, l.packaging_id).packaging_unit ? <PackagingQuantity product={withPackaging(products.find((p) => p.id === l.product_id)!, l.packaging_id)} value={l.quantity} onChange={(quantity) => updateLine(index, { quantity })} /> :
+                <div className="w-40 shrink-0">
+                  {packagings.length > 0 ? (
+                    <select className="input" aria-label="Conditionnement acheté" value={l.packaging_id ?? ""} onChange={(e) => {
+                      const packaging = product!.packagings?.find((p) => p.id === Number(e.target.value));
+                      updateLine(index, { packaging_id: packaging?.id, quantity: packaging?.factor || 1, unit_cost: packaging?.purchase_price != null ? packaging.purchase_price / packaging.factor : product!.purchase_price });
+                    }}><option value="">Principal</option>{packagings.map((p) => <option key={p.id} value={p.id}>{p.name} (×{p.factor})</option>)}</select>
+                  ) : (
+                    <span className="flex h-[42px] items-center text-xs text-slate-400">—</span>
+                  )}
+                </div>
+                <div className="w-52 shrink-0">
+                  {product && withPackaging(product, l.packaging_id).packaging_unit ? <PackagingQuantity product={withPackaging(product, l.packaging_id)} value={l.quantity} onChange={(quantity) => updateLine(index, { quantity })} /> :
                   <input
                     type="number"
                     min={1}
                     className="input"
+                    aria-label="Quantité"
                     value={l.quantity}
                     onChange={(e) =>
                       updateLine(index, { quantity: Number(e.target.value) })
@@ -614,19 +631,22 @@ export default function Approvisionnements() {
                   />
                   }
                 </div>
-                <div className="w-36">
-                  <label className="label">Coût d'achat par unité de base</label>
+                <div className="w-32 shrink-0">
                   <input
                     type="number"
                     className="input"
+                    aria-label="Coût d'achat par unité de base"
                     value={l.unit_cost}
                     onChange={(e) =>
                       updateLine(index, { unit_cost: Number(e.target.value) })
                     }
                   />
                 </div>
+                <div className="w-28 shrink-0 text-right text-sm font-semibold text-slate-700">
+                  {formatXOF(l.unit_cost * l.quantity)}
+                </div>
                 <button
-                  className="mb-1 rounded-lg p-2 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                  className="w-8 shrink-0 rounded-lg p-2 text-slate-400 hover:bg-red-50 hover:text-red-600"
                   onClick={() =>
                     setLines((prev) => prev.filter((_, i) => i !== index))
                   }
@@ -635,7 +655,8 @@ export default function Approvisionnements() {
                   <X size={16} />
                 </button>
               </div>
-            ))}
+              );
+            })}
             <button
               className="btn-ghost"
               onClick={() =>
