@@ -147,6 +147,13 @@ jobs:
           body: |
             **EasyGest — gestion de vente et de stock.**
             
+            ### Approvisionnements lisibles 2.18.71
+            - Fenêtre d'enregistrement des approvisionnements : une seule ligne
+              par article, libellé réduit, conditionnement dans sa propre
+              colonne et zone de quantité élargie — les chiffres restent
+              visibles quand on choisit un conditionnement.
+            - Sous-total affiché par ligne en plus du montant global en bas.
+
             ### Mise à jour relayée 2.18.70
             - La recherche de mise à jour passe par le serveur central quand
               GitHub est injoignable depuis le magasin — plus de message
