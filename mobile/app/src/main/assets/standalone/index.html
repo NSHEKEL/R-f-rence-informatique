@@ -798,16 +798,19 @@ function applyProductForm(p) {
   const price = Math.round(Number($("ep-price") && $("ep-price").value));
   const stock = Math.max(0, Number($("ep-stock") && $("ep-stock").value) || 0);
   const barcode = $("ep-barcode") ? $("ep-barcode").value.trim() : "";
+  if (barcode && products.some((x) => x.barcode === barcode && x.id !== p.id)) {
+    return "Ce code-barres est déjà utilisé par un autre article";
+  }
   if (name) p.name = name;
   if (price > 0) p.price = price;
   p.stock = stock;
   p.barcode = barcode;
+  return null;
 }
 
 window.addPack = function (id) {
   const p = products.find((x) => x.id === id);
   if (!p) return;
-  applyProductForm(p);
   const name = $("pack-name").value.trim().toLowerCase();
   const qty = Math.round(Number($("pack-qty").value) || 0);
   const price = Math.round(Number($("pack-price").value) || 0);
@@ -816,6 +819,8 @@ window.addPack = function (id) {
   if (!(price > 0)) { toast("Prix du conditionnement manquant"); return; }
   p.packs = p.packs || [];
   if (p.packs.some((x) => x.name === name)) { toast("Ce conditionnement existe déjà"); return; }
+  const formError = applyProductForm(p);
+  if (formError) { toast(formError); return; }
   p.packs.push({ name, qty, price });
   persist();
   editProduct(id);
@@ -826,7 +831,8 @@ window.removePack = function (id, index) {
   const p = products.find((x) => x.id === id);
   if (!p || !p.packs) return;
   if (!confirm("Retirer ce conditionnement ?")) return;
-  applyProductForm(p);
+  const formError = applyProductForm(p);
+  if (formError) { toast(formError); return; }
   // Les lignes du panier référencent les conditionnements par position :
   // retirer l'article du panier évite toute vente au mauvais prix.
   const hadCart = cart.some((l) => l.product_id === id);
@@ -1705,7 +1711,7 @@ function renderStats() {
     </div>`).join("");
   const tally = {};
   valid.forEach((s) => s.lines.forEach((l) => {
-    const key = String(l.product_id) + "|" + l.name;
+    const key = String(l.product_id);
     tally[key] = tally[key] || { name: l.name, qty: 0, total: 0 };
     tally[key].qty += l.units || l.qty;
     tally[key].total += l.price * l.qty;
