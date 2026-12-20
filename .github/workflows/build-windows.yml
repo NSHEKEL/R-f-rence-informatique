@@ -147,6 +147,17 @@ jobs:
           body: |
             **EasyGest — gestion de vente et de stock.**
             
+            ### Application mobile multi-modes 2.18.72
+            - À l'installation, trois choix : vendre relié au serveur du
+              magasin, vendre en autonome sur le téléphone, ou suivre les
+              ventes à distance. Les téléphones déjà connectés ne changent
+              rien.
+            - Mode autonome : la boutique complète tient dans le téléphone —
+              articles, panier, encaissement, stock, total du jour,
+              annulation de vente, sauvegarde exportée.
+            - Le menu ⋮ permet de basculer d'un mode à l'autre sans rien
+              perdre : chaque mode conserve sa mémoire.
+
             ### Approvisionnements lisibles 2.18.71
             - Fenêtre d'enregistrement des approvisionnements : une seule ligne
               par article, libellé réduit, conditionnement dans sa propre
