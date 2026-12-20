@@ -139,6 +139,11 @@
         <div class="t">Commandes</div>
         <div class="s">Acomptes &amp; livraisons</div>
       </div>
+      <div class="tile" tabindex="0" role="button" onclick="go('treasury')" onkeydown="if(event.key==='Enter'||event.key===' ')go('treasury')">
+        <div class="ico ico-violet">💰</div>
+        <div class="t">Trésorerie</div>
+        <div class="s">Caisse &amp; dépenses</div>
+      </div>
       <div class="tile" tabindex="0" role="button" onclick="go('settings')" onkeydown="if(event.key==='Enter'||event.key===' ')go('settings')">
         <div class="ico ico-teal">⚙️</div>
         <div class="t">Réglages</div>
@@ -260,6 +265,13 @@
     <button class="btn btn-primary" id="on-validate">Enregistrer — sans toucher au stock</button>
   </section>
 
+  <!-- ================= TRÉSORERIE ================= -->
+  <section id="screen-treasury" class="hidden">
+    <div id="treasury-summary"></div>
+    <button class="btn btn-primary" id="add-expense" style="margin-bottom:12px">+ Nouvelle dépense</button>
+    <div id="expenses-list"></div>
+  </section>
+
   <!-- ================= CRÉDITS & DETTES ================= -->
   <section id="screen-credits" class="hidden">
     <div id="credits-summary"></div>
@@ -329,6 +341,7 @@ let customers = data.customers || [];
 let payments = data.payments || [];
 let quotes = data.quotes || [];
 let orders = data.orders || [];
+let expenses = data.expenses || [];
 let cart = [];
 let quoteCart = [];
 let orderCart = [];
@@ -340,11 +353,12 @@ if (!nextIds.customer) nextIds.customer = 1;
 if (!nextIds.payment) nextIds.payment = 1;
 if (!nextIds.quote) nextIds.quote = 1;
 if (!nextIds.order) nextIds.order = 1;
+if (!nextIds.expense) nextIds.expense = 1;
 
 function persist() {
   // A single write: a process stop can never leave stock reduced without
   // its sale, which four independent writes allowed.
-  store.set("data", { cfg, products, sales, supplies, customers, payments, quotes, orders, ids: nextIds });
+  store.set("data", { cfg, products, sales, supplies, customers, payments, quotes, orders, expenses, ids: nextIds });
 }
 
 /* ---------- helpers ---------- */
@@ -381,13 +395,14 @@ const TITLES = {
   quotenew: "Nouveau document",
   orders: "Commandes & livraisons",
   ordernew: "Nouvelle commande",
+  treasury: "Trésorerie",
   settings: "Réglages",
 };
 let screen = "home";
 
 function go(name) {
   screen = name;
-  ["home", "sell", "products", "sales", "stats", "supplies", "supplynew", "credits", "quotes", "quotenew", "orders", "ordernew", "settings"].forEach((s) => $("screen-" + s).classList.toggle("hidden", s !== name));
+  ["home", "sell", "products", "sales", "stats", "supplies", "supplynew", "credits", "quotes", "quotenew", "orders", "ordernew", "treasury", "settings"].forEach((s) => $("screen-" + s).classList.toggle("hidden", s !== name));
   $("back").classList.toggle("hidden", name === "home");
   $("screen-sub").textContent = TITLES[name] || "";
   window.__easygestMobileAtHome = name === "home";
@@ -404,6 +419,7 @@ function go(name) {
   if (name === "quotenew") renderQuoteForm();
   if (name === "orders") renderOrders();
   if (name === "ordernew") renderOrderForm();
+  if (name === "treasury") renderTreasury();
   if (name === "settings") renderSettings();
 }
 window.go = go;
@@ -1398,6 +1414,88 @@ window.cancelOrder = function (id) {
   toast("Commande annulée");
 };
 
+/* ---------- trésorerie & dépenses ---------- */
+function cashInOut(dayTs) {
+  const inCashSales = sales.filter((s) => !s.cancelled && !s.customer_id && sameDay(s.ts, dayTs)).reduce((sum, s) => sum + s.total, 0);
+  const inCreditPaid = sales.filter((s) => !s.cancelled && s.customer_id && sameDay(s.ts, dayTs)).reduce((sum, s) => sum + (s.paid || 0), 0);
+  const inRepayments = payments.filter((p) => sameDay(p.ts, dayTs)).reduce((sum, p) => sum + p.amount, 0);
+  const outExpenses = expenses.filter((e) => sameDay(e.ts, dayTs)).reduce((sum, e) => sum + e.amount, 0);
+  return { inTotal: inCashSales + inCreditPaid + inRepayments, outTotal: outExpenses, inCashSales, inCreditPaid, inRepayments };
+}
+
+function renderTreasury() {
+  const now = Date.now();
+  const t = cashInOut(now);
+  $("treasury-summary").innerHTML = `
+    <div class="card">
+      <div class="total-row">
+        <span class="muted">Caisse du jour</span>
+        <span class="big">${fmt(t.inTotal - t.outTotal)}</span>
+      </div>
+      <div class="pmeta" style="margin-top:6px">
+        Entrées : ${fmt(t.inTotal)} (ventes ${fmt(t.inCashSales)} · acomptes ${fmt(t.inCreditPaid)} · remboursements ${fmt(t.inRepayments)})<br>
+        Dépenses : ${fmt(t.outTotal)}
+      </div>
+    </div>`;
+  $("expenses-list").innerHTML = expenses.length === 0
+    ? `<div class="empty">Aucune dépense enregistrée.</div>`
+    : expenses.slice(0, 100).map((e) => {
+        const d = new Date(e.ts);
+        return `
+        <div class="product" onclick="openExpense(${e.id})">
+          <div class="grow">
+            <div class="pname">${esc(e.label)}</div>
+            <div class="pmeta">${d.toLocaleDateString("fr-FR")} ${d.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" })}</div>
+          </div>
+          <span class="price stock-low">− ${fmt(e.amount)}</span>
+        </div>`;
+      }).join("");
+}
+
+$("add-expense").addEventListener("click", () => {
+  openModal(`
+    <h2>Nouvelle dépense</h2>
+    <label>Motif</label>
+    <input id="ex-label" type="text" placeholder="Ex. transport, sacs, électricité">
+    <label>Montant (F)</label>
+    <input id="ex-amount" type="number" min="0" inputmode="numeric">
+    <button class="btn btn-primary" style="margin-top:14px" onclick="saveExpense()">Enregistrer</button>
+  `);
+});
+
+window.saveExpense = function () {
+  const label = $("ex-label").value.trim();
+  const amount = Math.round(Number($("ex-amount").value) || 0);
+  if (!label) { toast("Écris le motif"); return; }
+  if (!(amount > 0)) { toast("Écris le montant"); return; }
+  expenses.unshift({ id: nextIds.expense++, ts: Date.now(), label, amount });
+  persist();
+  closeModal();
+  renderTreasury();
+  toast("Dépense enregistrée — " + fmt(amount));
+};
+
+window.openExpense = function (id) {
+  const e = expenses.find((x) => x.id === id);
+  if (!e) return;
+  const d = new Date(e.ts);
+  openModal(`
+    <h2>${esc(e.label)}</h2>
+    <p class="muted" style="margin-bottom:8px">${d.toLocaleDateString("fr-FR")} ${d.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" })}</p>
+    <div class="total-row"><span class="muted">Montant</span><span class="big">${fmt(e.amount)}</span></div>
+    <button class="btn btn-danger" style="width:100%;margin-top:12px" onclick="deleteExpense(${e.id})">Supprimer la dépense</button>
+  `);
+};
+
+window.deleteExpense = function (id) {
+  if (!confirm("Supprimer cette dépense ?")) return;
+  expenses = expenses.filter((x) => x.id !== id);
+  persist();
+  closeModal();
+  renderTreasury();
+  toast("Dépense supprimée");
+};
+
 /* ---------- statistics ---------- */
 function renderStats() {
   const valid = sales.filter((s) => !s.cancelled);
@@ -1446,7 +1544,7 @@ $("cfg-save").addEventListener("click", () => {
 });
 
 $("export-data").addEventListener("click", () => {
-  const payload = JSON.stringify({ cfg, products, sales, supplies, customers, payments, quotes, orders, exported_at: new Date().toISOString() }, null, 2);
+  const payload = JSON.stringify({ cfg, products, sales, supplies, customers, payments, quotes, orders, expenses, exported_at: new Date().toISOString() }, null, 2);
   const blob = new Blob([payload], { type: "application/json" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
