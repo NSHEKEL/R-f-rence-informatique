@@ -144,6 +144,11 @@
         <div class="t">Trésorerie</div>
         <div class="s">Caisse &amp; dépenses</div>
       </div>
+      <div class="tile" tabindex="0" role="button" onclick="go('inventory')" onkeydown="if(event.key==='Enter'||event.key===' ')go('inventory')">
+        <div class="ico ico-teal">🧾</div>
+        <div class="t">Inventaire</div>
+        <div class="s">Compter &amp; corriger le stock</div>
+      </div>
       <div class="tile" tabindex="0" role="button" onclick="go('settings')" onkeydown="if(event.key==='Enter'||event.key===' ')go('settings')">
         <div class="ico ico-teal">⚙️</div>
         <div class="t">Réglages</div>
@@ -272,6 +277,16 @@
     <div id="expenses-list"></div>
   </section>
 
+  <!-- ================= INVENTAIRE ================= -->
+  <section id="screen-inventory" class="hidden">
+    <div class="card">
+      <p class="muted">Compte ce qu'il y a réellement en boutique et corrige le stock. Chaque article gardé tel quel si tu ne touches pas sa case.</p>
+    </div>
+    <div id="inv-lines"></div>
+    <button class="btn btn-primary" id="inv-validate" style="margin-top:4px">Valider l'inventaire</button>
+    <div id="inv-history" style="margin-top:14px"></div>
+  </section>
+
   <!-- ================= CRÉDITS & DETTES ================= -->
   <section id="screen-credits" class="hidden">
     <div id="credits-summary"></div>
@@ -342,6 +357,7 @@ let payments = data.payments || [];
 let quotes = data.quotes || [];
 let orders = data.orders || [];
 let expenses = data.expenses || [];
+let inventories = data.inventories || [];
 let cart = [];
 let quoteCart = [];
 let orderCart = [];
@@ -354,11 +370,12 @@ if (!nextIds.payment) nextIds.payment = 1;
 if (!nextIds.quote) nextIds.quote = 1;
 if (!nextIds.order) nextIds.order = 1;
 if (!nextIds.expense) nextIds.expense = 1;
+if (!nextIds.inventory) nextIds.inventory = 1;
 
 function persist() {
   // A single write: a process stop can never leave stock reduced without
   // its sale, which four independent writes allowed.
-  store.set("data", { cfg, products, sales, supplies, customers, payments, quotes, orders, expenses, ids: nextIds });
+  store.set("data", { cfg, products, sales, supplies, customers, payments, quotes, orders, expenses, inventories, ids: nextIds });
 }
 
 /* ---------- helpers ---------- */
@@ -396,13 +413,14 @@ const TITLES = {
   orders: "Commandes & livraisons",
   ordernew: "Nouvelle commande",
   treasury: "Trésorerie",
+  inventory: "Inventaire",
   settings: "Réglages",
 };
 let screen = "home";
 
 function go(name) {
   screen = name;
-  ["home", "sell", "products", "sales", "stats", "supplies", "supplynew", "credits", "quotes", "quotenew", "orders", "ordernew", "treasury", "settings"].forEach((s) => $("screen-" + s).classList.toggle("hidden", s !== name));
+  ["home", "sell", "products", "sales", "stats", "supplies", "supplynew", "credits", "quotes", "quotenew", "orders", "ordernew", "treasury", "inventory", "settings"].forEach((s) => $("screen-" + s).classList.toggle("hidden", s !== name));
   $("back").classList.toggle("hidden", name === "home");
   $("screen-sub").textContent = TITLES[name] || "";
   window.__easygestMobileAtHome = name === "home";
@@ -420,6 +438,7 @@ function go(name) {
   if (name === "orders") renderOrders();
   if (name === "ordernew") renderOrderForm();
   if (name === "treasury") renderTreasury();
+  if (name === "inventory") renderInventory();
   if (name === "settings") renderSettings();
 }
 window.go = go;
@@ -1496,6 +1515,52 @@ window.deleteExpense = function (id) {
   toast("Dépense supprimée");
 };
 
+/* ---------- inventaire ---------- */
+function renderInventory() {
+  if (products.length === 0) {
+    $("inv-lines").innerHTML = `<div class="empty">Aucun article à compter.</div>`;
+  } else {
+    $("inv-lines").innerHTML = products.map((p) => `
+      <div class="card row">
+        <div class="grow">
+          <div class="pname">${esc(p.name)}</div>
+          <div class="pmeta">stock enregistré : ${p.stock}</div>
+        </div>
+        <div style="width:110px">
+          <input type="number" min="0" inputmode="numeric" id="inv-count-${p.id}" placeholder="${p.stock}">
+        </div>
+      </div>`).join("");
+  }
+  $("inv-history").innerHTML = inventories.length === 0
+    ? ""
+    : `<div class="card"><h2>Inventaires passés</h2>` + inventories.slice(0, 10).map((inv) => {
+        const d = new Date(inv.ts);
+        return `<div class="sale-line row"><div class="grow pname">${d.toLocaleDateString("fr-FR")} ${d.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" })}</div><span class="muted">${inv.lines.length} correction(s)</span></div>`;
+      }).join("") + `</div>`;
+}
+
+$("inv-validate").addEventListener("click", () => {
+  const corrections = [];
+  products.forEach((p) => {
+    const input = $("inv-count-" + p.id);
+    if (!input || input.value.trim() === "") return;
+    const counted = Math.max(0, Math.round(Number(input.value) || 0));
+    if (counted !== p.stock) corrections.push({ product: p, from: p.stock, to: counted });
+  });
+  if (corrections.length === 0) { toast("Aucune correction — le stock est exact ou rien n'a été saisi"); return; }
+  if (!confirm(corrections.length + " correction(s) de stock ?")) return;
+  corrections.forEach((c) => { c.product.stock = c.to; });
+  inventories.unshift({
+    id: nextIds.inventory++,
+    ts: Date.now(),
+    lines: corrections.map((c) => ({ product_id: c.product.id, name: c.product.name, from: c.from, to: c.to })),
+  });
+  persist();
+  renderInventory();
+  renderPick();
+  toast("Inventaire enregistré — " + corrections.length + " correction(s)");
+});
+
 /* ---------- statistics ---------- */
 function renderStats() {
   const valid = sales.filter((s) => !s.cancelled);
@@ -1544,7 +1609,7 @@ $("cfg-save").addEventListener("click", () => {
 });
 
 $("export-data").addEventListener("click", () => {
-  const payload = JSON.stringify({ cfg, products, sales, supplies, customers, payments, quotes, orders, expenses, exported_at: new Date().toISOString() }, null, 2);
+  const payload = JSON.stringify({ cfg, products, sales, supplies, customers, payments, quotes, orders, expenses, inventories, exported_at: new Date().toISOString() }, null, 2);
   const blob = new Blob([payload], { type: "application/json" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
