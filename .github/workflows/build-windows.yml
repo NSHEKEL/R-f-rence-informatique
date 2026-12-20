@@ -147,6 +147,13 @@ jobs:
           body: |
             **EasyGest — gestion de vente et de stock.**
             
+            ### Tableau de bord mobile autonome 2.18.73
+            - Mode « Vendre sur ce téléphone » : accueil tableau de bord avec
+              performances du jour, du mois et record — tuiles Vendre,
+              Articles, Ventes, Statistiques, Réglages.
+            - Statistiques : ventes des 7 derniers jours et meilleurs articles.
+            - Retour Android ramené au tableau de bord.
+
             ### Application mobile multi-modes 2.18.72
             - À l'installation, trois choix : vendre relié au serveur du
               magasin, vendre en autonome sur le téléphone, ou suivre les
