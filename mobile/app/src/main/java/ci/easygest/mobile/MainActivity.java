@@ -86,7 +86,7 @@ public class MainActivity extends AppCompatActivity {
 
         // window.EasyGestAndroid.notify(title, body) -> real Android notification.
         webView.addJavascriptInterface(new PushBridge(this), "EasyGestAndroid");
-        webView.addJavascriptInterface(new StoreBridge(), "EasyGestStore");
+        refreshStoreBridge(ServerStore.mode(this));
         webView.addJavascriptInterface(new FileBridge(), "EasyGestFiles");
         webView.setDownloadListener((url, userAgent, disposition, mime, length) -> {
             if (url.startsWith("blob:") || url.startsWith("data:")) {
@@ -389,10 +389,22 @@ public class MainActivity extends AppCompatActivity {
             return;
         }
         pageFailed = false;
+        refreshStoreBridge(mode);
         webView.clearCache(true);
         webView.clearHistory();
-        currentPageUrl = url;
         webView.loadUrl(url);
+    }
+
+    /**
+     * The store object only exists while the standalone till is in use: any
+     * other page — including the one being left, while the new page loads —
+     * simply has no EasyGestStore to call.
+     */
+    private void refreshStoreBridge(String mode) {
+        webView.removeJavascriptInterface("EasyGestStore");
+        if (ServerStore.MODE_STANDALONE.equals(mode)) {
+            webView.addJavascriptInterface(new StoreBridge(), "EasyGestStore");
+        }
     }
 
     /**
