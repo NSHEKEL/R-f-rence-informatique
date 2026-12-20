@@ -129,6 +129,11 @@
         <div class="t">Crédits</div>
         <div class="s">Dettes clients</div>
       </div>
+      <div class="tile" tabindex="0" role="button" onclick="go('quotes')" onkeydown="if(event.key==='Enter'||event.key===' ')go('quotes')">
+        <div class="ico ico-blue">📝</div>
+        <div class="t">Devis &amp; proforma</div>
+        <div class="s">Offres clients</div>
+      </div>
       <div class="tile" tabindex="0" role="button" onclick="go('settings')" onkeydown="if(event.key==='Enter'||event.key===' ')go('settings')">
         <div class="ico ico-teal">⚙️</div>
         <div class="t">Réglages</div>
@@ -194,6 +199,33 @@
       </div>
     </div>
     <button class="btn btn-primary" id="sn-validate">Valider — le stock augmente</button>
+  </section>
+
+  <!-- ================= DEVIS & PROFORMA ================= -->
+  <section id="screen-quotes" class="hidden">
+    <button class="btn btn-primary" id="add-quote" style="margin-bottom:12px">+ Nouveau document</button>
+    <div id="quotes-list"></div>
+  </section>
+
+  <!-- ================= NOUVEAU DEVIS / PROFORMA ================= -->
+  <section id="screen-quotenew" class="hidden">
+    <div class="card">
+      <div class="row">
+        <button class="btn grow" id="qn-kind-devis">Devis</button>
+        <button class="btn grow" id="qn-kind-proforma">Proforma</button>
+      </div>
+      <label>Client (facultatif)</label>
+      <input id="qn-customer" type="text" placeholder="Ex. entreprise Koné">
+    </div>
+    <div id="qn-lines"></div>
+    <button class="btn btn-ghost" id="qn-add-line" style="width:100%;margin-bottom:12px">+ Ajouter un article</button>
+    <div class="card">
+      <div class="total-row">
+        <span class="muted">Total</span>
+        <span class="big" id="qn-total">0 F</span>
+      </div>
+    </div>
+    <button class="btn btn-primary" id="qn-validate">Enregistrer — sans toucher au stock</button>
   </section>
 
   <!-- ================= CRÉDITS & DETTES ================= -->
@@ -263,17 +295,21 @@ let sales = data.sales || store.get("sales") || [];
 let supplies = data.supplies || [];
 let customers = data.customers || [];
 let payments = data.payments || [];
+let quotes = data.quotes || [];
 let cart = [];
+let quoteCart = [];
+let quoteKind = "devis";
 let supplyCart = [];
 let nextIds = data.ids || store.get("ids") || { product: 1, sale: 1, supply: 1 };
 if (!nextIds.supply) nextIds.supply = 1;
 if (!nextIds.customer) nextIds.customer = 1;
 if (!nextIds.payment) nextIds.payment = 1;
+if (!nextIds.quote) nextIds.quote = 1;
 
 function persist() {
   // A single write: a process stop can never leave stock reduced without
   // its sale, which four independent writes allowed.
-  store.set("data", { cfg, products, sales, supplies, customers, payments, ids: nextIds });
+  store.set("data", { cfg, products, sales, supplies, customers, payments, quotes, ids: nextIds });
 }
 
 /* ---------- helpers ---------- */
@@ -306,13 +342,15 @@ const TITLES = {
   supplies: "Approvisionnement",
   supplynew: "Nouvel approvisionnement",
   credits: "Crédits & dettes",
+  quotes: "Devis & proforma",
+  quotenew: "Nouveau document",
   settings: "Réglages",
 };
 let screen = "home";
 
 function go(name) {
   screen = name;
-  ["home", "sell", "products", "sales", "stats", "supplies", "supplynew", "credits", "settings"].forEach((s) => $("screen-" + s).classList.toggle("hidden", s !== name));
+  ["home", "sell", "products", "sales", "stats", "supplies", "supplynew", "credits", "quotes", "quotenew", "settings"].forEach((s) => $("screen-" + s).classList.toggle("hidden", s !== name));
   $("back").classList.toggle("hidden", name === "home");
   $("screen-sub").textContent = TITLES[name] || "";
   window.__easygestMobileAtHome = name === "home";
@@ -325,10 +363,12 @@ function go(name) {
   if (name === "supplies") renderSupplies();
   if (name === "supplynew") renderSupplyForm();
   if (name === "credits") renderCredits();
+  if (name === "quotes") renderQuotes();
+  if (name === "quotenew") renderQuoteForm();
   if (name === "settings") renderSettings();
 }
 window.go = go;
-$("back").addEventListener("click", () => go(screen === "supplynew" ? "supplies" : "home"));
+$("back").addEventListener("click", () => go(screen === "supplynew" ? "supplies" : screen === "quotenew" ? "quotes" : "home"));
 
 /* ---------- first run ---------- */
 function ensureSetup() {
@@ -509,13 +549,8 @@ window.confirmCreditSale = function () {
   if (!customerId) {
     const name = $("cs-newname").value.trim();
     if (!name) { toast("Choisis un client ou écris son nom"); return; }
-    const existing = customers.find((c) => c.name.trim().toLowerCase() === name.toLowerCase());
-    if (existing) {
-      customerId = existing.id;
-    } else {
-      customerId = nextIds.customer++;
-      customers.push({ id: customerId, name });
-    }
+    customerId = nextIds.customer++;
+    customers.push({ id: customerId, name });
   }
   const sale = {
     id: nextIds.sale++,
@@ -664,9 +699,9 @@ window.openSale = function (id) {
 window.cancelSale = function (id) {
   const s = sales.find((x) => x.id === id);
   if (!s || s.cancelled) return;
-  const repaid = salePayments(id);
+  const repaid = salePayments(id) + (s.paid || 0);
   let warn = "Annuler cette vente ? Les quantités reviennent en stock.";
-  if (repaid > 0) warn += " Le client avait déjà remboursé " + fmt(repaid) + " sur cette vente — pense à les lui restituer.";
+  if (repaid > 0) warn += " Le client avait déjà versé " + fmt(repaid) + " sur cette vente — pense à les lui restituer.";
   if (!confirm(warn)) return;
   s.cancelled = true;
   s.lines.forEach((l) => {
@@ -876,7 +911,7 @@ window.openCustomer = function (cid) {
   const c = customers.find((x) => x.id === cid);
   if (!c) return;
   const balance = customerBalance(cid);
-  const creditSales = sales.filter((s) => !s.cancelled && s.customer_id === cid && saleOutstanding(s) > 0);
+  const creditSales = sales.filter((s) => !s.cancelled && s.customer_id === cid);
   const hist = payments.filter((p) => p.customer_id === cid).slice(0, 20);
   openModal(`
     <h2>${esc(c.name)}</h2>
@@ -887,7 +922,8 @@ window.openCustomer = function (cid) {
       <button class="btn btn-primary" style="margin-top:10px" onclick="addPayment(${cid})">Enregistrer le remboursement</button>` : `<p class="muted">Tout est remboursé ✅</p>`}
     ${creditSales.length > 0 ? `<h2 style="margin-top:16px">Ventes à crédit</h2>` + creditSales.map((s) => {
       const d = new Date(s.ts);
-      return `<div class="sale-line row"><div class="grow pname">Vente n°${s.id} — ${d.toLocaleDateString("fr-FR")}</div><b>${fmt(saleOutstanding(s))}</b></div>`;
+      const rest = saleOutstanding(s);
+      return `<div class="sale-line row"><div class="grow pname">Vente n°${s.id} — ${d.toLocaleDateString("fr-FR")}${rest === 0 ? ' · <span class="muted">réglée</span>' : ""}</div><b>${fmt(rest)}</b></div>`;
     }).join("") : ""}
     ${hist.length > 0 ? `<h2 style="margin-top:16px">Remboursements</h2>` + hist.map((p) => {
       const d = new Date(p.ts);
@@ -967,7 +1003,7 @@ $("cfg-save").addEventListener("click", () => {
 });
 
 $("export-data").addEventListener("click", () => {
-  const payload = JSON.stringify({ cfg, products, sales, supplies, customers, payments, exported_at: new Date().toISOString() }, null, 2);
+  const payload = JSON.stringify({ cfg, products, sales, supplies, customers, payments, quotes, exported_at: new Date().toISOString() }, null, 2);
   const blob = new Blob([payload], { type: "application/json" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
