@@ -549,8 +549,13 @@ window.confirmCreditSale = function () {
   if (!customerId) {
     const name = $("cs-newname").value.trim();
     if (!name) { toast("Choisis un client ou écris son nom"); return; }
-    customerId = nextIds.customer++;
-    customers.push({ id: customerId, name });
+    const twin = customers.find((c) => c.name.trim().toLowerCase() === name.toLowerCase());
+    if (twin && confirm("Un client « " + twin.name + " » existe déjà. OK : utiliser sa fiche — Annuler : créer une nouvelle fiche (personne différente)")) {
+      customerId = twin.id;
+    } else {
+      customerId = nextIds.customer++;
+      customers.push({ id: customerId, name });
+    }
   }
   const sale = {
     id: nextIds.sale++,
