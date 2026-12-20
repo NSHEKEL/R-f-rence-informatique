@@ -750,11 +750,18 @@ window.cancelSale = function (id) {
     const p = products.find((x) => x.id === l.product_id);
     if (p) p.stock += l.qty;
   });
+  const order = orders.find((o) => o.sale_id === id && o.status === "delivered");
+  if (order) {
+    order.status = "open";
+    delete order.sale_id;
+    toast("Vente annulée — la commande n°" + order.id + " est à nouveau en attente de livraison");
+  } else {
+    toast("Vente annulée, stock remis");
+  }
   persist();
   closeModal();
   renderSales();
   renderPick();
-  toast("Vente annulée, stock remis");
 };
 
 /* ---------- supplies (approvisionnement) ---------- */
@@ -1330,7 +1337,11 @@ window.openOrder = function (id) {
   const o = orders.find((x) => x.id === id);
   if (!o) return;
   const d = new Date(o.ts);
-  const rest = o.total - (o.deposit || 0);
+  let rest = o.total - (o.deposit || 0);
+  if (o.status === "delivered" && o.sale_id) {
+    const linked = sales.find((x) => x.id === o.sale_id);
+    if (linked) rest = linked.cancelled ? 0 : saleOutstanding(linked);
+  }
   openModal(`
     <h2>Commande n°${o.id}</h2>
     <p class="muted" style="margin-bottom:8px">${d.toLocaleDateString("fr-FR")} — ${esc(o.customer)}${o.phone ? " · " + esc(o.phone) : ""}</p>
@@ -1360,8 +1371,13 @@ window.deliverOrder = function (id) {
   if (!confirm("Livrer la commande ?" + (rest > 0 ? " Le reste de " + fmt(rest) + " part en dette du client." : ""))) return;
   let customerId = null;
   if (rest > 0) {
-    customerId = nextIds.customer++;
-    customers.push({ id: customerId, name: o.customer });
+    const existing = customers.find((c) => c.name.trim().toLowerCase() === o.customer.trim().toLowerCase());
+    if (existing) {
+      customerId = existing.id;
+    } else {
+      customerId = nextIds.customer++;
+      customers.push({ id: customerId, name: o.customer });
+    }
   }
   const sale = {
     id: nextIds.sale++,
