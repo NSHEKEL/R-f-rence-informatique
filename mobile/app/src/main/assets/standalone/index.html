@@ -594,7 +594,7 @@ window.cancelSale = function (id) {
 function renderSupplies() {
   $("supplies-list").innerHTML = supplies.length === 0
     ? `<div class="empty">Aucune entrée de stock. Enregistre le premier réassort avec le bouton ci-dessus.</div>`
-    : supplies.slice(0, 100).map((s) => {
+    : supplies.map((s) => {
         const d = new Date(s.ts);
         const when = d.toLocaleDateString("fr-FR") + " " + d.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" });
         return `
@@ -670,7 +670,7 @@ function renderSupplyForm() {
 window.setSupplyLine = function (i, field, value) {
   const line = supplyCart[i];
   if (!line) return;
-  const n = Math.max(field === "qty" ? 1 : 0, Math.round(Number(value) || 0));
+  const n = Math.max(0, Math.round(Number(value) || 0));
   line[field] = n;
   renderSupplyForm();
 };
@@ -681,6 +681,12 @@ window.dropSupplyLine = function (i) {
 };
 
 $("sn-validate").addEventListener("click", () => {
+  const bad = supplyCart.find((l) => l.qty < 1);
+  if (bad) {
+    const p = products.find((x) => x.id === bad.product_id);
+    toast("Quantité manquante pour " + (p ? p.name : "un article"));
+    return;
+  }
   const lines = supplyCart.filter((l) => products.some((p) => p.id === l.product_id) && l.qty > 0);
   if (lines.length === 0) { toast("Ajoute au moins un article"); return; }
   const entry = {
@@ -722,11 +728,19 @@ window.openSupply = function (id) {
 window.cancelSupply = function (id) {
   const s = supplies.find((x) => x.id === id);
   if (!s || s.cancelled) return;
+  const short = s.lines.find((l) => {
+    const p = products.find((x) => x.id === l.product_id);
+    return p && p.stock < l.qty;
+  });
+  if (short) {
+    toast("Impossible : une partie de " + short.name + " est déjà vendue ou retirée");
+    return;
+  }
   if (!confirm("Annuler cette entrée ? Les quantités sont retirées du stock.")) return;
   s.cancelled = true;
   s.lines.forEach((l) => {
     const p = products.find((x) => x.id === l.product_id);
-    if (p) p.stock = Math.max(0, p.stock - l.qty);
+    if (p) p.stock -= l.qty;
   });
   persist();
   closeModal();
