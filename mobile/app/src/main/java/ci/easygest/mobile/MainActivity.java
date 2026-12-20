@@ -394,13 +394,28 @@ public class MainActivity extends AppCompatActivity {
     public final class StoreBridge {
         private static final String PREFS = "easygest_standalone";
 
+        /**
+         * Only the bundled shop page may reach this memory: the bridge exists
+         * in every mode, and a compromised shop server must never read or
+         * rewrite sales the operator keeps in the phone.
+         */
+        private boolean allowed() {
+            return ServerStore.MODE_STANDALONE.equals(ServerStore.mode(MainActivity.this));
+        }
+
         @JavascriptInterface
         public String get(String key) {
+            if (!allowed()) {
+                return null;
+            }
             return getSharedPreferences(PREFS, 0).getString(key, null);
         }
 
         @JavascriptInterface
         public void set(String key, String value) {
+            if (!allowed()) {
+                return;
+            }
             getSharedPreferences(PREFS, 0).edit().putString(key, value).apply();
         }
     }

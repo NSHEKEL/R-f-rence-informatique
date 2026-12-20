@@ -133,17 +133,17 @@ const store = {
 };
 
 /* ---------- data ---------- */
-let cfg = store.get("cfg") || null;           // { name }
-let products = store.get("products") || [];   // { id, name, price, stock, barcode }
-let sales = store.get("sales") || [];         // { id, ts, lines:[{product_id,name,price,qty}], total, cancelled }
+const data = store.get("data") || {};
+let cfg = data.cfg || store.get("cfg") || null;           // { name }
+let products = data.products || store.get("products") || [];   // { id, name, price, stock, barcode }
+let sales = data.sales || store.get("sales") || [];         // { id, ts, lines:[{product_id,name,price,qty}], total, cancelled }
 let cart = [];                                // { product_id, qty }
-let nextIds = store.get("ids") || { product: 1, sale: 1 };
+let nextIds = data.ids || store.get("ids") || { product: 1, sale: 1 };
 
 function persist() {
-  store.set("cfg", cfg);
-  store.set("products", products);
-  store.set("sales", sales);
-  store.set("ids", nextIds);
+  // A single write: a process stop can never leave stock reduced without
+  // its sale, which four independent writes allowed.
+  store.set("data", { cfg, products, sales, ids: nextIds });
 }
 
 /* ---------- helpers ---------- */
@@ -160,7 +160,11 @@ function toast(text) {
 }
 
 function closeModal() { $("modal").classList.add("hidden"); }
-function openModal(html) { $("modal-body").innerHTML = html; $("modal").classList.remove("hidden"); }
+function openModal(html, locked) {
+  $("modal-body").innerHTML = html;
+  $("modal").querySelector(".btn-ghost").classList.toggle("hidden", locked === true);
+  $("modal").classList.remove("hidden");
+}
 
 /* ---------- first run ---------- */
 function ensureSetup() {
@@ -170,8 +174,7 @@ function ensureSetup() {
     <p class="muted" style="margin:8px 0 4px">Comment s'appelle ta boutique ? Tout le reste se règle ensuite dans l'onglet Articles.</p>
     <input id="setup-name" type="text" placeholder="Ex. Boutique Awa" style="margin-top:10px">
     <button class="btn btn-primary" style="margin-top:14px" onclick="finishSetup()">Commencer à vendre</button>
-  `);
-  $("modal").querySelector(".btn-ghost").classList.add("hidden");
+  `, true);
 }
 window.finishSetup = function () {
   const name = $("setup-name").value.trim() || "Ma boutique";
@@ -288,6 +291,12 @@ $("checkout").addEventListener("click", () => {
 window.confirmSale = function () {
   const lines = cartLines();
   if (lines.length === 0) { closeModal(); return; }
+  const short = lines.find((l) => l.qty > l.product.stock);
+  if (short) {
+    toast("Stock insuffisant pour " + short.product.name + " — corrige le panier");
+    closeModal();
+    return;
+  }
   const sale = {
     id: nextIds.sale++,
     ts: Date.now(),
@@ -340,7 +349,7 @@ window.editProduct = function (id) {
 
 window.saveProduct = function (id) {
   const name = $("ep-name").value.trim();
-  const price = Number($("ep-price").value);
+  const price = Math.round(Number($("ep-price").value));
   const stock = Math.max(0, Number($("ep-stock").value) || 0);
   const barcode = $("ep-barcode").value.trim();
   if (!name) { toast("Le nom est obligatoire"); return; }
