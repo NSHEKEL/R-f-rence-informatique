@@ -124,6 +124,11 @@
         <div class="t">Approvisionnement</div>
         <div class="s">Entrées de stock</div>
       </div>
+      <div class="tile" tabindex="0" role="button" onclick="go('credits')" onkeydown="if(event.key==='Enter'||event.key===' ')go('credits')">
+        <div class="ico ico-amber">🤝</div>
+        <div class="t">Crédits</div>
+        <div class="s">Dettes clients</div>
+      </div>
       <div class="tile" tabindex="0" role="button" onclick="go('settings')" onkeydown="if(event.key==='Enter'||event.key===' ')go('settings')">
         <div class="ico ico-teal">⚙️</div>
         <div class="t">Réglages</div>
@@ -191,6 +196,12 @@
     <button class="btn btn-primary" id="sn-validate">Valider — le stock augmente</button>
   </section>
 
+  <!-- ================= CRÉDITS & DETTES ================= -->
+  <section id="screen-credits" class="hidden">
+    <div id="credits-summary"></div>
+    <div id="credits-list"></div>
+  </section>
+
   <!-- ================= RÉGLAGES ================= -->
   <section id="screen-settings" class="hidden">
     <div class="card">
@@ -250,15 +261,19 @@ let cfg = data.cfg || store.get("cfg") || null;
 let products = data.products || store.get("products") || [];
 let sales = data.sales || store.get("sales") || [];
 let supplies = data.supplies || [];
+let customers = data.customers || [];
+let payments = data.payments || [];
 let cart = [];
 let supplyCart = [];
 let nextIds = data.ids || store.get("ids") || { product: 1, sale: 1, supply: 1 };
 if (!nextIds.supply) nextIds.supply = 1;
+if (!nextIds.customer) nextIds.customer = 1;
+if (!nextIds.payment) nextIds.payment = 1;
 
 function persist() {
   // A single write: a process stop can never leave stock reduced without
   // its sale, which four independent writes allowed.
-  store.set("data", { cfg, products, sales, supplies, ids: nextIds });
+  store.set("data", { cfg, products, sales, supplies, customers, payments, ids: nextIds });
 }
 
 /* ---------- helpers ---------- */
@@ -290,13 +305,14 @@ const TITLES = {
   stats: "Statistiques",
   supplies: "Approvisionnement",
   supplynew: "Nouvel approvisionnement",
+  credits: "Crédits & dettes",
   settings: "Réglages",
 };
 let screen = "home";
 
 function go(name) {
   screen = name;
-  ["home", "sell", "products", "sales", "stats", "supplies", "supplynew", "settings"].forEach((s) => $("screen-" + s).classList.toggle("hidden", s !== name));
+  ["home", "sell", "products", "sales", "stats", "supplies", "supplynew", "credits", "settings"].forEach((s) => $("screen-" + s).classList.toggle("hidden", s !== name));
   $("back").classList.toggle("hidden", name === "home");
   $("screen-sub").textContent = TITLES[name] || "";
   window.__easygestMobileAtHome = name === "home";
@@ -308,6 +324,7 @@ function go(name) {
   if (name === "stats") renderStats();
   if (name === "supplies") renderSupplies();
   if (name === "supplynew") renderSupplyForm();
+  if (name === "credits") renderCredits();
   if (name === "settings") renderSettings();
 }
 window.go = go;
@@ -446,9 +463,74 @@ $("checkout").addEventListener("click", () => {
     <h2>Encaisser</h2>
     ${lines.map((l) => `<div class="sale-line row"><div class="grow pname">${esc(l.product.name)} × ${l.qty}</div><b>${fmt(l.product.price * l.qty)}</b></div>`).join("")}
     <div class="total-row" style="margin:12px 0"><span>Total à payer</span><span class="big">${fmt(total)}</span></div>
-    <button class="btn btn-primary" onclick="confirmSale()">Confirmer la vente</button>
+    <div class="row">
+      <button class="btn btn-primary grow" onclick="confirmSale()">Comptant</button>
+      <button class="btn btn-ghost grow" onclick="creditSaleForm()">À crédit</button>
+    </div>
   `);
 });
+
+window.creditSaleForm = function () {
+  const total = cartTotal();
+  openModal(`
+    <h2>Vente à crédit — ${fmt(total)}</h2>
+    <label>Client</label>
+    <select id="cs-customer">
+      <option value="">— Nouveau client —</option>
+      ${customers.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join("")}
+    </select>
+    <div id="cs-newname-wrap">
+      <label>Nom du nouveau client</label>
+      <input id="cs-newname" type="text" placeholder="Ex. Adama">
+    </div>
+    <label>Montant payé maintenant (F) — 0 si rien</label>
+    <input id="cs-paid" type="number" min="0" inputmode="numeric" value="0">
+    <button class="btn btn-primary" style="margin-top:14px" onclick="confirmCreditSale()">Confirmer la vente à crédit</button>
+  `);
+  $("cs-customer").addEventListener("change", () => {
+    $("cs-newname-wrap").classList.toggle("hidden", $("cs-customer").value !== "");
+  });
+};
+
+window.confirmCreditSale = function () {
+  const lines = cartLines();
+  if (lines.length === 0) { closeModal(); return; }
+  const short = lines.find((l) => l.qty > l.product.stock);
+  if (short) {
+    toast("Stock insuffisant pour " + short.product.name + " — corrige le panier");
+    closeModal();
+    return;
+  }
+  const total = cartTotal();
+  let customerId = Number($("cs-customer").value) || null;
+  if (!customerId) {
+    const name = $("cs-newname").value.trim();
+    if (!name) { toast("Choisis un client ou écris son nom"); return; }
+    customerId = nextIds.customer++;
+    customers.push({ id: customerId, name });
+  }
+  let paid = Math.round(Number($("cs-paid").value) || 0);
+  if (paid < 0) paid = 0;
+  if (paid > total) { toast("Le montant payé dépasse le total"); return; }
+  const sale = {
+    id: nextIds.sale++,
+    ts: Date.now(),
+    lines: lines.map((l) => ({ product_id: l.product_id, name: l.product.name, price: l.product.price, qty: l.qty })),
+    total,
+    cancelled: false,
+    customer_id: customerId,
+    paid,
+  };
+  lines.forEach((l) => { l.product.stock = Math.max(0, l.product.stock - l.qty); });
+  sales.unshift(sale);
+  cart = [];
+  persist();
+  closeModal();
+  renderCartBar();
+  renderPick();
+  const rest = total - paid;
+  toast(rest > 0 ? "Vente à crédit — reste " + fmt(rest) : "Vente enregistrée");
+};
 
 window.confirmSale = function () {
   const lines = cartLines();
@@ -554,7 +636,7 @@ function renderSales() {
         <div class="product" onclick="openSale(${s.id})">
           <div class="grow">
             <div class="pname">Vente n°${s.id} — ${s.lines.reduce((sum, l) => sum + l.qty, 0)} article(s)</div>
-            <div class="pmeta">${when}${s.cancelled ? ' · <span class="stock-low">Annulée</span>' : ""}</div>
+            <div class="pmeta">${when}${s.customer_id ? " · à crédit" : ""}${s.cancelled ? ' · <span class="stock-low">Annulée</span>' : ""}</div>
           </div>
           <span class="price">${fmt(s.total)}</span>
         </div>`;
@@ -749,6 +831,71 @@ window.cancelSupply = function (id) {
   toast("Entrée annulée, stock retiré");
 };
 
+/* ---------- credits & dettes ---------- */
+function customerBalance(cid) {
+  const owed = sales.filter((s) => !s.cancelled && s.customer_id === cid).reduce((sum, s) => sum + (s.total - (s.paid || 0)), 0);
+  const repaid = payments.filter((p) => p.customer_id === cid).reduce((sum, p) => sum + p.amount, 0);
+  return owed - repaid;
+}
+
+function renderCredits() {
+  const withDebt = customers.map((c) => ({ ...c, balance: customerBalance(c.id) })).filter((c) => c.balance > 0);
+  const totalDue = withDebt.reduce((sum, c) => sum + c.balance, 0);
+  $("credits-summary").innerHTML = `
+    <div class="card">
+      <div class="total-row">
+        <span class="muted">Total à recouvrer</span>
+        <span class="big">${fmt(totalDue)}</span>
+      </div>
+      <div class="muted" style="margin-top:4px">${withDebt.length} client(s) endetté(s)</div>
+    </div>`;
+  $("credits-list").innerHTML = withDebt.length === 0
+    ? `<div class="empty">Aucune dette en cours. Pour vendre à crédit, choisis « À crédit » au moment d'encaisser.</div>`
+    : withDebt.sort((a, b) => b.balance - a.balance).map((c) => `
+      <div class="product" onclick="openCustomer(${c.id})">
+        <div class="grow">
+          <div class="pname">${esc(c.name)}</div>
+          <div class="pmeta">Doit <b class="stock-low">${fmt(c.balance)}</b></div>
+        </div>
+      </div>`).join("");
+}
+
+window.openCustomer = function (cid) {
+  const c = customers.find((x) => x.id === cid);
+  if (!c) return;
+  const balance = customerBalance(cid);
+  const creditSales = sales.filter((s) => !s.cancelled && s.customer_id === cid && (s.total - (s.paid || 0)) > 0);
+  const hist = payments.filter((p) => p.customer_id === cid).slice(0, 20);
+  openModal(`
+    <h2>${esc(c.name)}</h2>
+    <div class="total-row" style="margin:10px 0"><span class="muted">Dette actuelle</span><span class="big stock-low">${fmt(balance)}</span></div>
+    ${balance > 0 ? `
+      <label>Remboursement reçu (F)</label>
+      <input id="pay-amount" type="number" min="0" inputmode="numeric">
+      <button class="btn btn-primary" style="margin-top:10px" onclick="addPayment(${cid})">Enregistrer le remboursement</button>` : `<p class="muted">Tout est remboursé ✅</p>`}
+    ${creditSales.length > 0 ? `<h2 style="margin-top:16px">Ventes à crédit</h2>` + creditSales.map((s) => {
+      const d = new Date(s.ts);
+      return `<div class="sale-line row"><div class="grow pname">Vente n°${s.id} — ${d.toLocaleDateString("fr-FR")}</div><b>${fmt(s.total - (s.paid || 0))}</b></div>`;
+    }).join("") : ""}
+    ${hist.length > 0 ? `<h2 style="margin-top:16px">Remboursements</h2>` + hist.map((p) => {
+      const d = new Date(p.ts);
+      return `<div class="sale-line row"><div class="grow pname">${d.toLocaleDateString("fr-FR")} ${d.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" })}</div><b>${fmt(p.amount)}</b></div>`;
+    }).join("") : ""}
+  `);
+};
+
+window.addPayment = function (cid) {
+  const amount = Math.round(Number($("pay-amount").value) || 0);
+  if (!(amount > 0)) { toast("Écris le montant reçu"); return; }
+  const balance = customerBalance(cid);
+  if (amount > balance) { toast("Le montant dépasse la dette (" + fmt(balance) + ")"); return; }
+  payments.unshift({ id: nextIds.payment++, ts: Date.now(), customer_id: cid, amount });
+  persist();
+  closeModal();
+  renderCredits();
+  toast("Remboursement enregistré — " + fmt(amount));
+};
+
 /* ---------- statistics ---------- */
 function renderStats() {
   const valid = sales.filter((s) => !s.cancelled);
@@ -797,7 +944,7 @@ $("cfg-save").addEventListener("click", () => {
 });
 
 $("export-data").addEventListener("click", () => {
-  const payload = JSON.stringify({ cfg, products, sales, supplies, exported_at: new Date().toISOString() }, null, 2);
+  const payload = JSON.stringify({ cfg, products, sales, supplies, customers, payments, exported_at: new Date().toISOString() }, null, 2);
   const blob = new Blob([payload], { type: "application/json" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
