@@ -3,17 +3,29 @@ package ci.easygest.mobile;
 import android.content.Context;
 import android.content.SharedPreferences;
 
-/** Address of the computer hosting EasyGest, remembered between launches. */
+/** How the phone is used, and the addresses remembered for each mode. */
 final class ServerStore {
 
     private static final String PREFS = "easygest";
     private static final String KEY_URL = "server_url";
+    private static final String KEY_MODE = "mode";
+    private static final String KEY_SELL_URL = "sell_url";
+
+    /** Selling on the till served by the shop computer. */
+    static final String MODE_SELL = "sell";
+    /** Reading the sales copy from anywhere. */
+    static final String MODE_FOLLOW = "follow";
+    /** Selling with everything kept inside the phone. */
+    static final String MODE_STANDALONE = "standalone";
 
     /** Online EasyGest server: reads the sales copy pushed by the shop. */
     static final String CENTRAL_URL = "https://easygest-central.vercel.app";
 
     /** Page a phone opens to consult the sales from anywhere. */
     static final String CENTRAL_MOBILE_URL = CENTRAL_URL + "/mobile";
+
+    /** The autonomous till, bundled inside the application. */
+    static final String STANDALONE_URL = "file:///android_asset/standalone/index.html";
 
     private ServerStore() {
     }
@@ -22,16 +34,62 @@ final class ServerStore {
         return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
     }
 
+    /** Migrate the single-address memory of older versions once. */
+    private static void migrate(Context context) {
+        SharedPreferences prefs = prefs(context);
+        String legacy = prefs.getString(KEY_URL, null);
+        if (legacy == null) {
+            return;
+        }
+        SharedPreferences.Editor editor = prefs.edit().remove(KEY_URL);
+        if (legacy.startsWith(CENTRAL_URL)) {
+            if (!prefs.contains(KEY_MODE)) {
+                editor.putString(KEY_MODE, MODE_FOLLOW);
+            }
+        } else {
+            if (!prefs.contains(KEY_SELL_URL)) {
+                editor.putString(KEY_SELL_URL, legacy);
+            }
+            if (!prefs.contains(KEY_MODE)) {
+                editor.putString(KEY_MODE, MODE_SELL);
+            }
+        }
+        editor.apply();
+    }
+
+    static String mode(Context context) {
+        migrate(context);
+        return prefs(context).getString(KEY_MODE, null);
+    }
+
+    /** The page the active mode opens, or null when nothing is configured. */
     static String url(Context context) {
-        return prefs(context).getString(KEY_URL, null);
+        migrate(context);
+        String mode = prefs(context).getString(KEY_MODE, null);
+        if (MODE_FOLLOW.equals(mode)) {
+            return CENTRAL_MOBILE_URL;
+        }
+        if (MODE_STANDALONE.equals(mode)) {
+            return STANDALONE_URL;
+        }
+        if (MODE_SELL.equals(mode)) {
+            return prefs(context).getString(KEY_SELL_URL, null);
+        }
+        return null;
     }
 
-    static void save(Context context, String url) {
-        prefs(context).edit().putString(KEY_URL, url).apply();
+    static String sellUrl(Context context) {
+        migrate(context);
+        return prefs(context).getString(KEY_SELL_URL, null);
     }
 
-    static void clear(Context context) {
-        prefs(context).edit().remove(KEY_URL).apply();
+    static void saveSell(Context context, String url) {
+        prefs(context).edit().putString(KEY_SELL_URL, url).putString(KEY_MODE, MODE_SELL).apply();
+    }
+
+    /** Switching modes never erases the other mode's settings. */
+    static void setMode(Context context, String mode) {
+        prefs(context).edit().putString(KEY_MODE, mode).apply();
     }
 
     /**
@@ -63,6 +121,6 @@ final class ServerStore {
     private static boolean isLocalAddress(String value) {
         String host = value.split("/")[0].split(":")[0];
         return host.equalsIgnoreCase("localhost")
-                || host.matches("\\d{1,3}(\\.\\d{1,3}){3}");
+                || host.matches("\d{1,3}(\.\d{1,3}){3}");
     }
 }
