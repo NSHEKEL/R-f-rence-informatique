@@ -99,27 +99,27 @@
     </div>
 
     <div class="tiles">
-      <div class="tile" onclick="go('sell')">
+      <div class="tile" tabindex="0" role="button" onclick="go('sell')" onkeydown="if(event.key==='Enter'||event.key===' ')go('sell')">
         <div class="ico ico-green">🧾</div>
         <div class="t">Vendre</div>
         <div class="s">Panier &amp; encaissement</div>
       </div>
-      <div class="tile" onclick="go('products')">
+      <div class="tile" tabindex="0" role="button" onclick="go('products')" onkeydown="if(event.key==='Enter'||event.key===' ')go('products')">
         <div class="ico ico-blue">📦</div>
         <div class="t">Mes articles</div>
         <div class="s">Catalogue, prix &amp; stock</div>
       </div>
-      <div class="tile" onclick="go('sales')">
+      <div class="tile" tabindex="0" role="button" onclick="go('sales')" onkeydown="if(event.key==='Enter'||event.key===' ')go('sales')">
         <div class="ico ico-amber">🧮</div>
         <div class="t">Ventes</div>
         <div class="s">Historique &amp; annulations</div>
       </div>
-      <div class="tile" onclick="go('stats')">
+      <div class="tile" tabindex="0" role="button" onclick="go('stats')" onkeydown="if(event.key==='Enter'||event.key===' ')go('stats')">
         <div class="ico ico-violet">📊</div>
         <div class="t">Statistiques</div>
         <div class="s">Rapports &amp; analyses</div>
       </div>
-      <div class="tile" onclick="go('settings')">
+      <div class="tile" tabindex="0" role="button" onclick="go('settings')" onkeydown="if(event.key==='Enter'||event.key===' ')go('settings')">
         <div class="ico ico-teal">⚙️</div>
         <div class="t">Réglages</div>
         <div class="s">Boutique &amp; sauvegarde</div>
@@ -574,16 +574,17 @@ function renderStats() {
     </div>`).join("");
   const tally = {};
   valid.forEach((s) => s.lines.forEach((l) => {
-    tally[l.name] = (tally[l.name] || { qty: 0, total: 0 });
-    tally[l.name].qty += l.qty;
-    tally[l.name].total += l.price * l.qty;
+    const key = String(l.product_id);
+    tally[key] = tally[key] || { name: l.name, qty: 0, total: 0 };
+    tally[key].qty += l.qty;
+    tally[key].total += l.price * l.qty;
   }));
-  const top = Object.entries(tally).sort((a, b) => b[1].qty - a[1].qty).slice(0, 5);
+  const top = Object.values(tally).sort((a, b) => b.qty - a.qty).slice(0, 5);
   $("stats-top").innerHTML = top.length === 0
     ? `<div class="empty">Aucune vente encore.</div>`
-    : top.map(([name, t]) => `
+    : top.map((t) => `
       <div class="sale-line row">
-        <div class="grow pname">${esc(name)}</div>
+        <div class="grow pname">${esc(t.name)}</div>
         <span class="muted">${t.qty} vendu(s)</span>
         <b>${fmt(t.total)}</b>
       </div>`).join("");
