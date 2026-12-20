@@ -549,6 +549,9 @@ window.confirmCreditSale = function () {
   if (!customerId) {
     const name = $("cs-newname").value.trim();
     if (!name) { toast("Choisis un client ou écris son nom"); return; }
+    // La liste déroulante sert à choisir un client existant ; le champ
+    // « nouveau client » crée toujours une nouvelle fiche, sans dialogue
+    // d'homonyme — deux personnes peuvent porter le même nom.
     customerId = nextIds.customer++;
     customers.push({ id: customerId, name });
   }
