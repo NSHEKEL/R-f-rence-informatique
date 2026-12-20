@@ -791,9 +791,21 @@ window.saveProduct = function (id) {
   toast("Article enregistré");
 };
 
+function applyProductForm(p) {
+  const name = $("ep-name") && $("ep-name").value.trim();
+  const price = Math.round(Number($("ep-price") && $("ep-price").value));
+  const stock = Math.max(0, Number($("ep-stock") && $("ep-stock").value) || 0);
+  const barcode = $("ep-barcode") ? $("ep-barcode").value.trim() : "";
+  if (name) p.name = name;
+  if (price > 0) p.price = price;
+  p.stock = stock;
+  p.barcode = barcode;
+}
+
 window.addPack = function (id) {
   const p = products.find((x) => x.id === id);
   if (!p) return;
+  applyProductForm(p);
   const name = $("pack-name").value.trim().toLowerCase();
   const qty = Math.round(Number($("pack-qty").value) || 0);
   const price = Math.round(Number($("pack-price").value) || 0);
@@ -805,16 +817,23 @@ window.addPack = function (id) {
   p.packs.push({ name, qty, price });
   persist();
   editProduct(id);
-  toast("Conditionnement ajouté — pense à enregistrer l'article");
+  toast("Conditionnement ajouté");
 };
 
 window.removePack = function (id, index) {
   const p = products.find((x) => x.id === id);
   if (!p || !p.packs) return;
   if (!confirm("Retirer ce conditionnement ?")) return;
+  applyProductForm(p);
+  // Les lignes du panier référencent les conditionnements par position :
+  // retirer l'article du panier évite toute vente au mauvais prix.
+  const hadCart = cart.some((l) => l.product_id === id);
+  cart = cart.filter((l) => l.product_id !== id);
   p.packs.splice(index, 1);
   persist();
+  renderCartBar();
   editProduct(id);
+  if (hadCart) toast("Conditionnement retiré — l'article a été enlevé du panier en cours");
 };
 
 window.deleteProduct = function (id) {
@@ -1684,9 +1703,9 @@ function renderStats() {
     </div>`).join("");
   const tally = {};
   valid.forEach((s) => s.lines.forEach((l) => {
-    const key = String(l.product_id);
+    const key = String(l.product_id) + "|" + l.name;
     tally[key] = tally[key] || { name: l.name, qty: 0, total: 0 };
-    tally[key].qty += l.qty;
+    tally[key].qty += l.units || l.qty;
     tally[key].total += l.price * l.qty;
   }));
   const top = Object.values(tally).sort((a, b) => b.qty - a.qty).slice(0, 5);
