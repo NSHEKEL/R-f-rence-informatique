@@ -147,6 +147,14 @@ jobs:
           body: |
             **EasyGest — gestion de vente et de stock.**
             
+            ### Nouvelles briques autonomes 2.18.75
+            - Commandes clients : acompte, livraison qui transforme en vente,
+              reste en dette automatiquement.
+            - Trésorerie : caisse du jour automatique, dépenses.
+            - Inventaire : comptage et correction du stock.
+            - Conditionnements : vendre au carton ou à l'unité.
+            - Restauration de la sauvegarde (changement de téléphone).
+
             ### Mode autonome enrichi 2.18.74
             - Approvisionnement : entrées de stock avec fournisseur et prix
               d'achat, annulation encadrée.
