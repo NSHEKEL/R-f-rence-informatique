@@ -269,7 +269,7 @@ window.bumpQty = function (index, delta) {
   const real = cart.find((l) => l.product_id === line.product_id);
   const next = real.qty + delta;
   if (next <= 0) { cart = cart.filter((l) => l !== real); }
-  else if (next > line.product.stock) { toast("Stock insuffisant"); return; }
+  else if (delta > 0 && next > line.product.stock) { toast("Stock insuffisant"); return; }
   else real.qty = next;
   renderCartBar();
   closeModal();

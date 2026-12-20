@@ -400,7 +400,10 @@ public class MainActivity extends AppCompatActivity {
          * rewrite sales the operator keeps in the phone.
          */
         private boolean allowed() {
-            return ServerStore.MODE_STANDALONE.equals(ServerStore.mode(MainActivity.this));
+            // Not the mode: after a switch, the history can still restore a
+            // remote page. Only the bundled shop itself may reach the memory.
+            String current = webView.getUrl();
+            return current != null && current.startsWith("file://");
         }
 
         @JavascriptInterface
