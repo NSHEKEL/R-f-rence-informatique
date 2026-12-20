@@ -382,17 +382,15 @@ public class MainActivity extends AppCompatActivity {
             return;
         }
         ServerStore.setMode(this, mode);
-        String url = ServerStore.url(this);
-        if (url == null) {
+        if (ServerStore.url(this) == null) {
             startActivity(new Intent(this, ServerActivity.class));
             finish();
             return;
         }
-        pageFailed = false;
-        refreshStoreBridge(mode);
-        webView.clearCache(true);
-        webView.clearHistory();
-        webView.loadUrl(url);
+        // A fresh activity rather than an in-place navigation: the new
+        // WebView has never shown another page, so the store bridge is
+        // correct from the first instant and Back cannot resurrect anything.
+        recreate();
     }
 
     /**
