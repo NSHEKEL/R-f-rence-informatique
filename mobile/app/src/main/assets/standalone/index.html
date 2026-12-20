@@ -305,6 +305,8 @@
       <h2>Sauvegarde</h2>
       <p class="muted" style="margin-bottom:10px">Télécharge une copie de toutes les données du téléphone (articles et ventes), à conserver précieusement.</p>
       <button class="btn btn-ghost" id="export-data">Exporter mes données</button>
+      <div style="margin-top:10px"><button class="btn btn-ghost" id="import-data">Restaurer une sauvegarde</button></div>
+      <input type="file" id="import-file" accept="application/json,.json" class="hidden">
     </div>
   </section>
 </main>
@@ -1723,6 +1725,55 @@ $("export-data").addEventListener("click", () => {
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 5000);
+});
+
+$("import-data").addEventListener("click", () => $("import-file").click());
+$("import-file").addEventListener("change", (event) => {
+  const file = event.target.files && event.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    try {
+      const backup = JSON.parse(String(reader.result));
+      if (!backup || !Array.isArray(backup.products) || !Array.isArray(backup.sales)) {
+        toast("Ce fichier n'est pas une sauvegarde EasyGest");
+        return;
+      }
+      const count = backup.products.length + " articles, " + backup.sales.length + " ventes";
+      if (!confirm("Restaurer cette sauvegarde (" + count + ") ? Elle REMPLACE toutes les données actuelles du téléphone.")) return;
+      cfg = backup.cfg || cfg;
+      products = backup.products;
+      sales = backup.sales;
+      supplies = backup.supplies || [];
+      customers = backup.customers || [];
+      payments = backup.payments || [];
+      quotes = backup.quotes || [];
+      orders = backup.orders || [];
+      expenses = backup.expenses || [];
+      inventories = backup.inventories || [];
+      const maxOf = (rows) => rows.reduce((m, r) => Math.max(m, r.id || 0), 0);
+      nextIds = {
+        product: maxOf(products) + 1,
+        sale: maxOf(sales) + 1,
+        supply: maxOf(supplies) + 1,
+        customer: maxOf(customers) + 1,
+        payment: maxOf(payments) + 1,
+        quote: maxOf(quotes) + 1,
+        order: maxOf(orders) + 1,
+        expense: maxOf(expenses) + 1,
+        inventory: maxOf(inventories) + 1,
+      };
+      cart = [];
+      persist();
+      renderAll();
+      go("home");
+      toast("Sauvegarde restaurée — " + count);
+    } catch (e) {
+      toast("Fichier illisible — restauration abandonnée");
+    }
+    event.target.value = "";
+  };
+  reader.readAsText(file);
 });
 
 /* ---------- boot ---------- */
