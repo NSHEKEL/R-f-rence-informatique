@@ -48,6 +48,7 @@ public class MainActivity extends AppCompatActivity {
 
     private WebView webView;
     private ProgressBar progress;
+    private volatile String currentPageUrl;
     private boolean pageFailed;
     private long lastBack;
     private byte[] pendingFile;
@@ -85,7 +86,7 @@ public class MainActivity extends AppCompatActivity {
 
         // window.EasyGestAndroid.notify(title, body) -> real Android notification.
         webView.addJavascriptInterface(new PushBridge(this), "EasyGestAndroid");
-        webView.addJavascriptInterface(new StoreBridge(), "EasyGestStore");
+        refreshStoreBridge(ServerStore.mode(this));
         webView.addJavascriptInterface(new FileBridge(), "EasyGestFiles");
         webView.setDownloadListener((url, userAgent, disposition, mime, length) -> {
             if (url.startsWith("blob:") || url.startsWith("data:")) {
@@ -101,6 +102,12 @@ public class MainActivity extends AppCompatActivity {
         });
 
         webView.setWebViewClient(new WebViewClient() {
+            @Override
+            public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+                currentPageUrl = url;
+                super.onPageStarted(view, url, favicon);
+            }
+
             @Override
             public void onPageFinished(WebView view, String url) {
                 progress.setVisibility(View.GONE);
@@ -171,6 +178,7 @@ public class MainActivity extends AppCompatActivity {
         Button options = findViewById(R.id.options);
         options.setOnClickListener((View view) -> showOptions());
 
+        currentPageUrl = server;
         webView.loadUrl(server);
     }
 
@@ -374,15 +382,27 @@ public class MainActivity extends AppCompatActivity {
             return;
         }
         ServerStore.setMode(this, mode);
-        String url = ServerStore.url(this);
-        if (url == null) {
+        if (ServerStore.url(this) == null) {
             startActivity(new Intent(this, ServerActivity.class));
             finish();
             return;
         }
-        pageFailed = false;
-        webView.clearCache(true);
-        webView.loadUrl(url);
+        // A fresh activity rather than an in-place navigation: the new
+        // WebView has never shown another page, so the store bridge is
+        // correct from the first instant and Back cannot resurrect anything.
+        recreate();
+    }
+
+    /**
+     * The store object only exists while the standalone till is in use: any
+     * other page — including the one being left, while the new page loads —
+     * simply has no EasyGestStore to call.
+     */
+    private void refreshStoreBridge(String mode) {
+        webView.removeJavascriptInterface("EasyGestStore");
+        if (ServerStore.MODE_STANDALONE.equals(mode)) {
+            webView.addJavascriptInterface(new StoreBridge(), "EasyGestStore");
+        }
     }
 
     /**
@@ -394,13 +414,36 @@ public class MainActivity extends AppCompatActivity {
     public final class StoreBridge {
         private static final String PREFS = "easygest_standalone";
 
+        /**
+         * Only the bundled shop page may reach this memory: the bridge exists
+         * in every mode, and a compromised shop server must never read or
+         * rewrite sales the operator keeps in the phone.
+         */
+        private boolean allowed() {
+            // Both conditions, because each closes a race the other leaves
+            // open: the mode alone can be reverted behind a restored page,
+            // the tracked page alone is stale while a new one is loading.
+            // The bridge runs off the UI thread, so the page comes from
+            // onPageStarted rather than webView.getUrl().
+            boolean standalone = ServerStore.MODE_STANDALONE.equals(
+                    ServerStore.mode(MainActivity.this));
+            String current = currentPageUrl;
+            return standalone && current != null && current.startsWith("file://");
+        }
+
         @JavascriptInterface
         public String get(String key) {
+            if (!allowed()) {
+                return null;
+            }
             return getSharedPreferences(PREFS, 0).getString(key, null);
         }
 
         @JavascriptInterface
         public void set(String key, String value) {
+            if (!allowed()) {
+                return;
+            }
             getSharedPreferences(PREFS, 0).edit().putString(key, value).apply();
         }
     }
