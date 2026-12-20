@@ -1,0 +1,463 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>EasyGest — Boutique</title>
+<style>
+  :root { --brand:#1a56db; --ink:#0f172a; --muted:#64748b; --line:#e2e8f0; --bg:#f8fafc; }
+  * { box-sizing:border-box; margin:0; padding:0; -webkit-tap-highlight-color:transparent; }
+  body { font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--ink); font-size:16px; }
+  header { background:var(--brand); color:#fff; padding:12px 16px; position:sticky; top:0; z-index:5; }
+  header h1 { font-size:17px; font-weight:700; }
+  header p { font-size:12px; opacity:.85; margin-top:2px; }
+  nav { display:flex; background:#fff; border-bottom:1px solid var(--line); position:sticky; top:52px; z-index:5; }
+  nav button { flex:1; padding:12px 4px; border:0; background:none; font-size:13px; font-weight:600; color:var(--muted); border-bottom:3px solid transparent; }
+  nav button.on { color:var(--brand); border-bottom-color:var(--brand); }
+  main { padding:14px; padding-bottom:140px; max-width:640px; margin:0 auto; }
+  .card { background:#fff; border:1px solid var(--line); border-radius:14px; padding:14px; margin-bottom:12px; }
+  .row { display:flex; align-items:center; gap:10px; }
+  .grow { flex:1; min-width:0; }
+  input, select { width:100%; padding:11px 12px; border:1px solid var(--line); border-radius:10px; font-size:16px; background:#fff; }
+  label { font-size:12px; font-weight:600; color:var(--muted); display:block; margin:10px 0 4px; text-transform:uppercase; letter-spacing:.03em; }
+  .btn { display:inline-flex; align-items:center; justify-content:center; gap:6px; padding:12px 16px; border-radius:10px; border:0; font-size:15px; font-weight:700; cursor:pointer; }
+  .btn-primary { background:var(--brand); color:#fff; width:100%; }
+  .btn-ghost { background:#f1f5f9; color:var(--ink); }
+  .btn-danger { background:#fee2e2; color:#b91c1c; }
+  .btn-small { padding:8px 12px; font-size:13px; }
+  .muted { color:var(--muted); font-size:13px; }
+  .big { font-size:24px; font-weight:800; }
+  .product { display:flex; align-items:center; gap:10px; padding:12px; background:#fff; border:1px solid var(--line); border-radius:12px; margin-bottom:8px; }
+  .product:active { background:#eff6ff; }
+  .pname { font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .pmeta { font-size:12px; color:var(--muted); margin-top:2px; }
+  .price { font-weight:800; color:var(--brand); white-space:nowrap; }
+  .stock-low { color:#b91c1c; font-weight:700; }
+  .qty-ctl { display:flex; align-items:center; gap:8px; }
+  .qty-ctl button { width:34px; height:34px; border-radius:8px; border:1px solid var(--line); background:#fff; font-size:18px; font-weight:700; }
+  .cartbar { position:fixed; bottom:0; left:0; right:0; background:#fff; border-top:1px solid var(--line); padding:12px 14px; z-index:10; }
+  .cartbar-inner { max-width:640px; margin:0 auto; }
+  .sale-line { padding:10px 0; border-bottom:1px solid var(--line); }
+  .sale-line:last-child { border-bottom:0; }
+  .hidden { display:none !important; }
+  .toast { position:fixed; top:64px; left:50%; transform:translateX(-50%); background:#0f172a; color:#fff; padding:10px 18px; border-radius:999px; font-size:14px; z-index:50; box-shadow:0 4px 14px rgba(0,0,0,.25); }
+  .empty { text-align:center; color:var(--muted); padding:30px 10px; font-size:14px; }
+  .total-row { display:flex; justify-content:space-between; align-items:center; }
+  .right { text-align:right; }
+  h2 { font-size:15px; font-weight:700; margin-bottom:8px; }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="shop-name">Ma boutique</h1>
+  <p id="today-line"></p>
+</header>
+<nav>
+  <button data-tab="sell" class="on">Vendre</button>
+  <button data-tab="products">Articles</button>
+  <button data-tab="sales">Ventes</button>
+  <button data-tab="settings">Réglages</button>
+</nav>
+<main>
+  <section id="tab-sell">
+    <input id="search" type="search" placeholder="Rechercher un article ou scanner un code…" autocomplete="off">
+    <div id="product-pick" style="margin-top:12px"></div>
+  </section>
+
+  <section id="tab-products" class="hidden">
+    <button class="btn btn-primary" id="add-product" style="margin-bottom:12px">+ Nouvel article</button>
+    <div id="product-list"></div>
+  </section>
+
+  <section id="tab-sales" class="hidden">
+    <div class="card">
+      <div class="total-row">
+        <span class="muted">Total du jour</span>
+        <span class="big" id="day-total">0 F</span>
+      </div>
+      <div class="muted" style="margin-top:4px" id="day-count"></div>
+    </div>
+    <div id="sales-list"></div>
+  </section>
+
+  <section id="tab-settings" class="hidden">
+    <div class="card">
+      <h2>Boutique</h2>
+      <label>Nom de la boutique</label>
+      <input id="cfg-name" type="text">
+      <div style="margin-top:12px"><button class="btn btn-primary" id="cfg-save">Enregistrer</button></div>
+    </div>
+    <div class="card">
+      <h2>Sauvegarde</h2>
+      <p class="muted" style="margin-bottom:10px">Télécharge une copie de toutes les données du téléphone (articles et ventes), à conserver précieusement.</p>
+      <button class="btn btn-ghost" id="export-data">Exporter mes données</button>
+    </div>
+  </section>
+</main>
+
+<div class="cartbar hidden" id="cartbar">
+  <div class="cartbar-inner">
+    <div class="total-row" style="margin-bottom:8px">
+      <span class="muted" id="cart-count"></span>
+      <span class="big" id="cart-total">0 F</span>
+    </div>
+    <div class="row">
+      <button class="btn btn-ghost grow" id="cart-open">Panier</button>
+      <button class="btn btn-primary grow" id="checkout">Encaisser</button>
+    </div>
+  </div>
+</div>
+
+<div id="modal" class="hidden" style="position:fixed;inset:0;background:rgba(15,23,42,.5);z-index:40;display:flex;align-items:flex-end;justify-content:center">
+  <div style="background:#fff;width:100%;max-width:640px;max-height:85vh;overflow-y:auto;border-radius:18px 18px 0 0;padding:16px">
+    <div id="modal-body"></div>
+    <button class="btn btn-ghost" style="width:100%;margin-top:12px" onclick="closeModal()">Fermer</button>
+  </div>
+</div>
+
+<script>
+"use strict";
+/* ---------- storage: native bridge first, localStorage as fallback ---------- */
+const store = {
+  get(key) {
+    try {
+      if (window.EasyGestStore) { const v = window.EasyGestStore.get(key); return v ? JSON.parse(v) : null; }
+    } catch (e) {}
+    try { const v = localStorage.getItem("egm:" + key); return v ? JSON.parse(v) : null; } catch (e) { return null; }
+  },
+  set(key, value) {
+    const raw = JSON.stringify(value);
+    try { if (window.EasyGestStore) { window.EasyGestStore.set(key, raw); return; } } catch (e) {}
+    try { localStorage.setItem("egm:" + key, raw); } catch (e) {}
+  }
+};
+
+/* ---------- data ---------- */
+let cfg = store.get("cfg") || null;           // { name }
+let products = store.get("products") || [];   // { id, name, price, stock, barcode }
+let sales = store.get("sales") || [];         // { id, ts, lines:[{product_id,name,price,qty}], total, cancelled }
+let cart = [];                                // { product_id, qty }
+let nextIds = store.get("ids") || { product: 1, sale: 1 };
+
+function persist() {
+  store.set("cfg", cfg);
+  store.set("products", products);
+  store.set("sales", sales);
+  store.set("ids", nextIds);
+}
+
+/* ---------- helpers ---------- */
+const fmt = (n) => new Intl.NumberFormat("fr-FR", { maximumFractionDigits: 0 }).format(Math.round(n)) + " F";
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const $ = (id) => document.getElementById(id);
+
+function toast(text) {
+  const el = document.createElement("div");
+  el.className = "toast";
+  el.textContent = text;
+  document.body.appendChild(el);
+  setTimeout(() => el.remove(), 2200);
+}
+
+function closeModal() { $("modal").classList.add("hidden"); }
+function openModal(html) { $("modal-body").innerHTML = html; $("modal").classList.remove("hidden"); }
+
+/* ---------- first run ---------- */
+function ensureSetup() {
+  if (cfg) return;
+  openModal(`
+    <h2>Bienvenue sur EasyGest</h2>
+    <p class="muted" style="margin:8px 0 4px">Comment s'appelle ta boutique ? Tout le reste se règle ensuite dans l'onglet Articles.</p>
+    <input id="setup-name" type="text" placeholder="Ex. Boutique Awa" style="margin-top:10px">
+    <button class="btn btn-primary" style="margin-top:14px" onclick="finishSetup()">Commencer à vendre</button>
+  `);
+  $("modal").querySelector(".btn-ghost").classList.add("hidden");
+}
+window.finishSetup = function () {
+  const name = $("setup-name").value.trim() || "Ma boutique";
+  cfg = { name };
+  persist();
+  closeModal();
+  renderAll();
+  toast("Boutique prête — ajoute tes articles !");
+  switchTab("products");
+};
+
+/* ---------- navigation ---------- */
+function switchTab(tab) {
+  document.querySelectorAll("nav button").forEach((b) => b.classList.toggle("on", b.dataset.tab === tab));
+  ["sell", "products", "sales", "settings"].forEach((t) => $("tab-" + t).classList.toggle("hidden", t !== tab));
+  if (tab === "products") renderProducts();
+  if (tab === "sales") renderSales();
+  if (tab === "sell") renderPick();
+  if (tab === "settings") renderSettings();
+}
+document.querySelectorAll("nav button").forEach((b) => b.addEventListener("click", () => switchTab(b.dataset.tab)));
+
+/* ---------- sell tab ---------- */
+function renderPick() {
+  const q = $("search").value.trim().toLowerCase();
+  const list = products.filter((p) => !q || p.name.toLowerCase().includes(q) || (p.barcode || "").toLowerCase().includes(q));
+  $("product-pick").innerHTML = list.length === 0
+    ? `<div class="empty">${products.length === 0 ? "Aucun article pour l'instant — va dans l'onglet Articles pour créer le premier." : "Aucun article ne correspond."}</div>`
+    : list.map((p) => `
+      <div class="product" onclick="addToCart(${p.id})">
+        <div class="grow">
+          <div class="pname">${esc(p.name)}</div>
+          <div class="pmeta">Stock : <span class="${p.stock <= 0 ? "stock-low" : ""}">${p.stock}</span></div>
+        </div>
+        <span class="price">${fmt(p.price)}</span>
+      </div>`).join("");
+}
+$("search").addEventListener("input", renderPick);
+$("search").addEventListener("keydown", (e) => {
+  if (e.key !== "Enter") return;
+  const q = $("search").value.trim().toLowerCase();
+  const hit = products.find((p) => (p.barcode || "").toLowerCase() === q) || products.find((p) => p.name.toLowerCase().includes(q));
+  if (hit) { addToCart(hit.id); $("search").value = ""; renderPick(); }
+});
+
+window.addToCart = function (id) {
+  const product = products.find((p) => p.id === id);
+  if (!product) return;
+  const line = cart.find((l) => l.product_id === id);
+  const inCart = (line ? line.qty : 0) + 1;
+  if (inCart > product.stock) { toast("Stock insuffisant : " + product.stock + " en stock"); return; }
+  if (line) line.qty += 1; else cart.push({ product_id: id, qty: 1 });
+  renderCartBar();
+  toast(product.name + " ajouté");
+};
+
+function cartLines() {
+  return cart.map((l) => ({ ...l, product: products.find((p) => p.id === l.product_id) })).filter((l) => l.product);
+}
+function cartTotal() { return cartLines().reduce((sum, l) => sum + l.product.price * l.qty, 0); }
+
+function renderCartBar() {
+  const lines = cartLines();
+  $("cartbar").classList.toggle("hidden", lines.length === 0);
+  $("cart-count").textContent = lines.reduce((sum, l) => sum + l.qty, 0) + " article(s)";
+  $("cart-total").textContent = fmt(cartTotal());
+}
+
+$("cart-open").addEventListener("click", () => {
+  const lines = cartLines();
+  openModal(`
+    <h2>Panier</h2>
+    ${lines.map((l, i) => `
+      <div class="sale-line row">
+        <div class="grow">
+          <div class="pname">${esc(l.product.name)}</div>
+          <div class="pmeta">${fmt(l.product.price)} × ${l.qty} = <b>${fmt(l.product.price * l.qty)}</b></div>
+        </div>
+        <div class="qty-ctl">
+          <button onclick="bumpQty(${i},-1)">−</button>
+          <b>${l.qty}</b>
+          <button onclick="bumpQty(${i},1)">+</button>
+        </div>
+      </div>`).join("")}
+    <div class="total-row" style="margin-top:12px"><span class="muted">Total</span><span class="big">${fmt(cartTotal())}</span></div>
+  `);
+});
+
+window.bumpQty = function (index, delta) {
+  const line = cartLines()[index];
+  if (!line) return;
+  const real = cart.find((l) => l.product_id === line.product_id);
+  const next = real.qty + delta;
+  if (next <= 0) { cart = cart.filter((l) => l !== real); }
+  else if (next > line.product.stock) { toast("Stock insuffisant"); return; }
+  else real.qty = next;
+  renderCartBar();
+  closeModal();
+  if (cartLines().length > 0) $("cart-open").click();
+};
+
+$("checkout").addEventListener("click", () => {
+  const lines = cartLines();
+  if (lines.length === 0) return;
+  const total = cartTotal();
+  openModal(`
+    <h2>Encaisser</h2>
+    ${lines.map((l) => `<div class="sale-line row"><div class="grow pname">${esc(l.product.name)} × ${l.qty}</div><b>${fmt(l.product.price * l.qty)}</b></div>`).join("")}
+    <div class="total-row" style="margin:12px 0"><span>Total à payer</span><span class="big">${fmt(total)}</span></div>
+    <button class="btn btn-primary" onclick="confirmSale()">Confirmer la vente</button>
+  `);
+});
+
+window.confirmSale = function () {
+  const lines = cartLines();
+  if (lines.length === 0) { closeModal(); return; }
+  const sale = {
+    id: nextIds.sale++,
+    ts: Date.now(),
+    lines: lines.map((l) => ({ product_id: l.product_id, name: l.product.name, price: l.product.price, qty: l.qty })),
+    total: cartTotal(),
+    cancelled: false,
+  };
+  lines.forEach((l) => { l.product.stock = Math.max(0, l.product.stock - l.qty); });
+  sales.unshift(sale);
+  cart = [];
+  persist();
+  closeModal();
+  renderCartBar();
+  renderPick();
+  toast("Vente enregistrée — " + fmt(sale.total));
+};
+
+/* ---------- products tab ---------- */
+function renderProducts() {
+  $("product-list").innerHTML = products.length === 0
+    ? `<div class="empty">Aucun article. Crée ton premier article avec le bouton ci-dessus.</div>`
+    : products.map((p) => `
+      <div class="product" onclick="editProduct(${p.id})">
+        <div class="grow">
+          <div class="pname">${esc(p.name)}</div>
+          <div class="pmeta">Stock : <span class="${p.stock <= 0 ? "stock-low" : ""}">${p.stock}</span>${p.barcode ? " · " + esc(p.barcode) : ""}</div>
+        </div>
+        <span class="price">${fmt(p.price)}</span>
+      </div>`).join("");
+}
+
+$("add-product").addEventListener("click", () => editProduct(null));
+
+window.editProduct = function (id) {
+  const p = id == null ? null : products.find((x) => x.id === id);
+  openModal(`
+    <h2>${p ? "Modifier l'article" : "Nouvel article"}</h2>
+    <label>Nom</label>
+    <input id="ep-name" type="text" value="${esc(p?.name || "")}" placeholder="Ex. Riz 1 kg">
+    <label>Prix de vente (F)</label>
+    <input id="ep-price" type="number" min="0" inputmode="numeric" value="${p ? p.price : ""}">
+    <label>Stock disponible</label>
+    <input id="ep-stock" type="number" min="0" inputmode="numeric" value="${p ? p.stock : ""}">
+    <label>Code-barres (facultatif)</label>
+    <input id="ep-barcode" type="text" value="${esc(p?.barcode || "")}">
+    <button class="btn btn-primary" style="margin-top:14px" onclick="saveProduct(${p ? p.id : "null"})">Enregistrer</button>
+    ${p ? `<button class="btn btn-danger" style="width:100%;margin-top:8px" onclick="deleteProduct(${p.id})">Supprimer l'article</button>` : ""}
+  `);
+};
+
+window.saveProduct = function (id) {
+  const name = $("ep-name").value.trim();
+  const price = Number($("ep-price").value);
+  const stock = Math.max(0, Number($("ep-stock").value) || 0);
+  const barcode = $("ep-barcode").value.trim();
+  if (!name) { toast("Le nom est obligatoire"); return; }
+  if (!(price > 0)) { toast("Le prix doit être supérieur à zéro"); return; }
+  if (barcode && products.some((p) => p.barcode === barcode && p.id !== id)) { toast("Ce code-barres est déjà utilisé"); return; }
+  if (id == null) {
+    products.push({ id: nextIds.product++, name, price, stock, barcode });
+  } else {
+    const p = products.find((x) => x.id === id);
+    if (p) Object.assign(p, { name, price, stock, barcode });
+  }
+  persist();
+  closeModal();
+  renderProducts();
+  renderPick();
+  toast("Article enregistré");
+};
+
+window.deleteProduct = function (id) {
+  if (!confirm("Supprimer cet article ? Les ventes passées sont conservées.")) return;
+  products = products.filter((p) => p.id !== id);
+  persist();
+  closeModal();
+  renderProducts();
+  renderPick();
+};
+
+/* ---------- sales tab ---------- */
+function sameDay(a, b) {
+  const x = new Date(a), y = new Date(b);
+  return x.getFullYear() === y.getFullYear() && x.getMonth() === y.getMonth() && x.getDate() === y.getDate();
+}
+
+function renderSales() {
+  const now = Date.now();
+  const today = sales.filter((s) => !s.cancelled && sameDay(s.ts, now));
+  $("day-total").textContent = fmt(today.reduce((sum, s) => sum + s.total, 0));
+  $("day-count").textContent = today.length + " vente(s) aujourd'hui";
+  $("sales-list").innerHTML = sales.length === 0
+    ? `<div class="empty">Aucune vente pour l'instant.</div>`
+    : sales.slice(0, 100).map((s) => {
+        const d = new Date(s.ts);
+        const when = d.toLocaleDateString("fr-FR") + " " + d.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" });
+        return `
+        <div class="product" onclick="openSale(${s.id})">
+          <div class="grow">
+            <div class="pname">Vente n°${s.id} — ${s.lines.reduce((sum, l) => sum + l.qty, 0)} article(s)</div>
+            <div class="pmeta">${when}${s.cancelled ? ' · <span class="stock-low">Annulée</span>' : ""}</div>
+          </div>
+          <span class="price">${fmt(s.total)}</span>
+        </div>`;
+      }).join("");
+}
+
+window.openSale = function (id) {
+  const s = sales.find((x) => x.id === id);
+  if (!s) return;
+  const d = new Date(s.ts);
+  openModal(`
+    <h2>Vente n°${s.id}</h2>
+    <p class="muted" style="margin-bottom:8px">${d.toLocaleDateString("fr-FR")} ${d.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" })}</p>
+    ${s.lines.map((l) => `<div class="sale-line row"><div class="grow pname">${esc(l.name)} × ${l.qty}</div><b>${fmt(l.price * l.qty)}</b></div>`).join("")}
+    <div class="total-row" style="margin-top:12px"><span class="muted">Total</span><span class="big">${fmt(s.total)}</span></div>
+    ${!s.cancelled ? `<button class="btn btn-danger" style="width:100%;margin-top:12px" onclick="cancelSale(${s.id})">Annuler la vente (remet le stock)</button>` : `<p class="stock-low" style="margin-top:10px">Vente annulée — le stock a été remis.</p>`}
+  `);
+};
+
+window.cancelSale = function (id) {
+  const s = sales.find((x) => x.id === id);
+  if (!s || s.cancelled) return;
+  if (!confirm("Annuler cette vente ? Les quantités reviennent en stock.")) return;
+  s.cancelled = true;
+  s.lines.forEach((l) => {
+    const p = products.find((x) => x.id === l.product_id);
+    if (p) p.stock += l.qty;
+  });
+  persist();
+  closeModal();
+  renderSales();
+  renderPick();
+  toast("Vente annulée, stock remis");
+};
+
+/* ---------- settings tab ---------- */
+function renderSettings() {
+  $("cfg-name").value = cfg?.name || "";
+}
+$("cfg-save").addEventListener("click", () => {
+  cfg = cfg || {};
+  cfg.name = $("cfg-name").value.trim() || "Ma boutique";
+  persist();
+  renderAll();
+  toast("Réglages enregistrés");
+});
+
+$("export-data").addEventListener("click", () => {
+  const payload = JSON.stringify({ cfg, products, sales, exported_at: new Date().toISOString() }, null, 2);
+  const blob = new Blob([payload], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "easygest-boutique-" + new Date().toISOString().slice(0, 10) + ".json";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+});
+
+/* ---------- boot ---------- */
+function renderAll() {
+  $("shop-name").textContent = cfg?.name || "Ma boutique";
+  $("today-line").textContent = new Date().toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" });
+  renderPick();
+  renderCartBar();
+}
+renderAll();
+ensureSetup();
+</script>
+</body>
+</html>

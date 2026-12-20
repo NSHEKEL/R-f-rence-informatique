@@ -85,6 +85,7 @@ public class MainActivity extends AppCompatActivity {
 
         // window.EasyGestAndroid.notify(title, body) -> real Android notification.
         webView.addJavascriptInterface(new PushBridge(this), "EasyGestAndroid");
+        webView.addJavascriptInterface(new StoreBridge(), "EasyGestStore");
         webView.addJavascriptInterface(new FileBridge(), "EasyGestFiles");
         webView.setDownloadListener((url, userAgent, disposition, mime, length) -> {
             if (url.startsWith("blob:") || url.startsWith("data:")) {
@@ -325,25 +326,83 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void showOptions() {
+        String mode = ServerStore.mode(this);
+        java.util.List<CharSequence> entries = new java.util.ArrayList<>();
+        java.util.List<Runnable> actions = new java.util.ArrayList<>();
+        entries.add(getString(R.string.reload));
+        actions.add(() -> {
+            pageFailed = false;
+            webView.clearCache(true);
+            webView.reload();
+        });
+        if (!ServerStore.MODE_SELL.equals(mode)) {
+            boolean configured = ServerStore.sellUrl(this) != null;
+            entries.add(getString(configured ? R.string.switch_sell : R.string.server_setup));
+            actions.add(() -> switchMode(ServerStore.MODE_SELL));
+        }
+        if (!ServerStore.MODE_STANDALONE.equals(mode)) {
+            entries.add(getString(R.string.switch_standalone));
+            actions.add(() -> switchMode(ServerStore.MODE_STANDALONE));
+        }
+        if (!ServerStore.MODE_FOLLOW.equals(mode)) {
+            entries.add(getString(R.string.switch_follow));
+            actions.add(() -> switchMode(ServerStore.MODE_FOLLOW));
+        }
+        if (ServerStore.MODE_SELL.equals(mode)) {
+            entries.add(getString(R.string.server_change_keep));
+            actions.add(() -> {
+                startActivity(new Intent(this, ServerActivity.class));
+                finish();
+            });
+        }
         new AlertDialog.Builder(this)
                 .setTitle(R.string.app_name)
-                .setItems(
-                        new CharSequence[]{
-                                getString(R.string.reload),
-                                getString(R.string.server_change),
-                        },
-                        (dialog, which) -> {
-                            if (which == 0) {
-                                pageFailed = false;
-                                webView.clearCache(true);
-                                webView.reload();
-                                return;
-                            }
-                            ServerStore.clear(this);
-                            startActivity(new Intent(this, ServerActivity.class));
-                            finish();
-                        })
+                .setItems(entries.toArray(new CharSequence[0]),
+                        (dialog, which) -> actions.get(which).run())
                 .show();
+    }
+
+    /**
+     * Modes are switched, never erased: the till address, the remote session
+     * and the autonomous shop each keep their own memory, so coming back to a
+     * mode finds everything exactly as it was left.
+     */
+    private void switchMode(String mode) {
+        if (ServerStore.MODE_SELL.equals(mode) && ServerStore.sellUrl(this) == null) {
+            startActivity(new Intent(this, ServerActivity.class));
+            finish();
+            return;
+        }
+        ServerStore.setMode(this, mode);
+        String url = ServerStore.url(this);
+        if (url == null) {
+            startActivity(new Intent(this, ServerActivity.class));
+            finish();
+            return;
+        }
+        pageFailed = false;
+        webView.clearCache(true);
+        webView.loadUrl(url);
+    }
+
+    /**
+     * Key/value memory offered to the autonomous shop. The WebView storage of
+     * file pages has varied across Android versions, while this bridge is
+     * exact on all of them — the shop's data must never depend on WebView
+     * internals.
+     */
+    public final class StoreBridge {
+        private static final String PREFS = "easygest_standalone";
+
+        @JavascriptInterface
+        public String get(String key) {
+            return getSharedPreferences(PREFS, 0).getString(key, null);
+        }
+
+        @JavascriptInterface
+        public void set(String key, String value) {
+            getSharedPreferences(PREFS, 0).edit().putString(key, value).apply();
+        }
     }
 
 }

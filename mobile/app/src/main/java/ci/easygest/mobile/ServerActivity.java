@@ -17,7 +17,7 @@ import java.net.URL;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-/** First screen: which computer hosts EasyGest. */
+/** First screen: how the phone will be used — till, standalone or follow-up. */
 public class ServerActivity extends AppCompatActivity {
 
     private final ExecutorService workers = Executors.newSingleThreadExecutor();
@@ -35,33 +35,14 @@ public class ServerActivity extends AppCompatActivity {
 
         EditText address = findViewById(R.id.address);
         Button connect = findViewById(R.id.connect);
+        Button standalone = findViewById(R.id.standalone);
+        Button remote = findViewById(R.id.remote);
         TextView status = findViewById(R.id.status);
 
-        String saved = ServerStore.url(this);
+        String saved = ServerStore.sellUrl(this);
         if (saved != null) {
             address.setText(saved);
         }
-
-        Button remote = findViewById(R.id.remote);
-        remote.setOnClickListener((View view) -> {
-            remote.setEnabled(false);
-            status.setText(R.string.testing);
-            workers.execute(() -> {
-                boolean reachable = reachable(
-                        ServerStore.CENTRAL_URL + "/api/central/health");
-                ui.post(() -> {
-                    remote.setEnabled(true);
-                    if (!reachable) {
-                        status.setText(
-                                getString(R.string.central_ko) + detailSuffix());
-                        return;
-                    }
-                    ServerStore.save(this, ServerStore.CENTRAL_MOBILE_URL);
-                    startActivity(new Intent(this, MainActivity.class));
-                    finish();
-                });
-            });
-        });
 
         connect.setOnClickListener((View view) -> {
             String url = ServerStore.normalise(address.getText().toString());
@@ -81,7 +62,33 @@ public class ServerActivity extends AppCompatActivity {
                         return;
                     }
                     status.setText(R.string.server_ok);
-                    ServerStore.save(this, url);
+                    ServerStore.saveSell(this, url);
+                    startActivity(new Intent(this, MainActivity.class));
+                    finish();
+                });
+            });
+        });
+
+        standalone.setOnClickListener((View view) -> {
+            ServerStore.setMode(this, ServerStore.MODE_STANDALONE);
+            startActivity(new Intent(this, MainActivity.class));
+            finish();
+        });
+
+        remote.setOnClickListener((View view) -> {
+            remote.setEnabled(false);
+            status.setText(R.string.testing);
+            workers.execute(() -> {
+                boolean reachable = reachable(
+                        ServerStore.CENTRAL_URL + "/api/central/health");
+                ui.post(() -> {
+                    remote.setEnabled(true);
+                    if (!reachable) {
+                        status.setText(
+                                getString(R.string.central_ko) + detailSuffix());
+                        return;
+                    }
+                    ServerStore.setMode(this, ServerStore.MODE_FOLLOW);
                     startActivity(new Intent(this, MainActivity.class));
                     finish();
                 });

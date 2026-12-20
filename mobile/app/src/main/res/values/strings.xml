@@ -21,4 +21,15 @@
     <string name="webview_old">Votre « Android System WebView » (ou Chrome) est trop ancien pour afficher EasyGest. Mettez-le à jour depuis le Play Store, puis rouvrez l\'application.</string>
     <string name="webview_version">\n\nWebView détectée : %1$s</string>
     <string name="unknown">inconnue</string>
+    <string name="mode_help">Comment voulez-vous utiliser cette application ? Vous pourrez changer de mode à tout moment sans rien perdre.</string>
+    <string name="mode_sell_title">1 · Vendre — caisse reliée au magasin</string>
+    <string name="mode_standalone_title">2 · Vendre — autonome sur ce téléphone</string>
+    <string name="mode_standalone_help">La boutique complète tient dans le téléphone : articles, ventes et stock, sans ordinateur. Tout se règle ici même dès la première ouverture.</string>
+    <string name="mode_standalone_open">Vendre sur ce téléphone</string>
+    <string name="mode_follow_title">3 · Suivre à distance</string>
+    <string name="switch_sell">Passer à la caisse du magasin</string>
+    <string name="switch_standalone">Passer à la vente sur ce téléphone</string>
+    <string name="switch_follow">Passer au suivi à distance</string>
+    <string name="server_setup">Configurer la caisse du magasin…</string>
+    <string name="server_change_keep">Changer de serveur (réglages conservés)</string>
 </resources>
