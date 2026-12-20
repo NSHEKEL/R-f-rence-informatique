@@ -48,6 +48,7 @@ public class MainActivity extends AppCompatActivity {
 
     private WebView webView;
     private ProgressBar progress;
+    private volatile String currentPageUrl;
     private boolean pageFailed;
     private long lastBack;
     private byte[] pendingFile;
@@ -101,6 +102,12 @@ public class MainActivity extends AppCompatActivity {
         });
 
         webView.setWebViewClient(new WebViewClient() {
+            @Override
+            public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+                currentPageUrl = url;
+                super.onPageStarted(view, url, favicon);
+            }
+
             @Override
             public void onPageFinished(WebView view, String url) {
                 progress.setVisibility(View.GONE);
@@ -401,8 +408,10 @@ public class MainActivity extends AppCompatActivity {
          */
         private boolean allowed() {
             // Not the mode: after a switch, the history can still restore a
-            // remote page. Only the bundled shop itself may reach the memory.
-            String current = webView.getUrl();
+            // remote page. And not webView.getUrl() either: this bridge runs
+            // off the UI thread, where touching the WebView throws. The page
+            // is tracked from onPageStarted instead.
+            String current = currentPageUrl;
             return current != null && current.startsWith("file://");
         }
 
