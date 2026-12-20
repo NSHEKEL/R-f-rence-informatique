@@ -178,6 +178,7 @@ public class MainActivity extends AppCompatActivity {
         Button options = findViewById(R.id.options);
         options.setOnClickListener((View view) -> showOptions());
 
+        currentPageUrl = server;
         webView.loadUrl(server);
     }
 
@@ -389,6 +390,8 @@ public class MainActivity extends AppCompatActivity {
         }
         pageFailed = false;
         webView.clearCache(true);
+        webView.clearHistory();
+        currentPageUrl = url;
         webView.loadUrl(url);
     }
 
@@ -407,12 +410,15 @@ public class MainActivity extends AppCompatActivity {
          * rewrite sales the operator keeps in the phone.
          */
         private boolean allowed() {
-            // Not the mode: after a switch, the history can still restore a
-            // remote page. And not webView.getUrl() either: this bridge runs
-            // off the UI thread, where touching the WebView throws. The page
-            // is tracked from onPageStarted instead.
+            // Both conditions, because each closes a race the other leaves
+            // open: the mode alone can be reverted behind a restored page,
+            // the tracked page alone is stale while a new one is loading.
+            // The bridge runs off the UI thread, so the page comes from
+            // onPageStarted rather than webView.getUrl().
+            boolean standalone = ServerStore.MODE_STANDALONE.equals(
+                    ServerStore.mode(MainActivity.this));
             String current = currentPageUrl;
-            return current != null && current.startsWith("file://");
+            return standalone && current != null && current.startsWith("file://");
         }
 
         @JavascriptInterface
