@@ -502,16 +502,21 @@ window.confirmCreditSale = function () {
     return;
   }
   const total = cartTotal();
+  let paid = Math.round(Number($("cs-paid").value) || 0);
+  if (paid < 0) paid = 0;
+  if (paid > total) { toast("Le montant payé dépasse le total"); return; }
   let customerId = Number($("cs-customer").value) || null;
   if (!customerId) {
     const name = $("cs-newname").value.trim();
     if (!name) { toast("Choisis un client ou écris son nom"); return; }
-    customerId = nextIds.customer++;
-    customers.push({ id: customerId, name });
+    const existing = customers.find((c) => c.name.trim().toLowerCase() === name.toLowerCase());
+    if (existing) {
+      customerId = existing.id;
+    } else {
+      customerId = nextIds.customer++;
+      customers.push({ id: customerId, name });
+    }
   }
-  let paid = Math.round(Number($("cs-paid").value) || 0);
-  if (paid < 0) paid = 0;
-  if (paid > total) { toast("Le montant payé dépasse le total"); return; }
   const sale = {
     id: nextIds.sale++,
     ts: Date.now(),
@@ -629,7 +634,7 @@ function renderSales() {
   $("day-count").textContent = today.length + " vente(s) aujourd'hui";
   $("sales-list").innerHTML = sales.length === 0
     ? `<div class="empty">Aucune vente pour l'instant.</div>`
-    : sales.slice(0, 100).map((s) => {
+    : sales.map((s) => {
         const d = new Date(s.ts);
         const when = d.toLocaleDateString("fr-FR") + " " + d.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" });
         return `
@@ -659,7 +664,10 @@ window.openSale = function (id) {
 window.cancelSale = function (id) {
   const s = sales.find((x) => x.id === id);
   if (!s || s.cancelled) return;
-  if (!confirm("Annuler cette vente ? Les quantités reviennent en stock.")) return;
+  const repaid = salePayments(id);
+  let warn = "Annuler cette vente ? Les quantités reviennent en stock.";
+  if (repaid > 0) warn += " Le client avait déjà remboursé " + fmt(repaid) + " sur cette vente — pense à les lui restituer.";
+  if (!confirm(warn)) return;
   s.cancelled = true;
   s.lines.forEach((l) => {
     const p = products.find((x) => x.id === l.product_id);
@@ -832,10 +840,14 @@ window.cancelSupply = function (id) {
 };
 
 /* ---------- credits & dettes ---------- */
+function salePayments(saleId) {
+  return payments.filter((p) => p.sale_id === saleId).reduce((sum, p) => sum + p.amount, 0);
+}
+function saleOutstanding(s) {
+  return Math.max(0, s.total - (s.paid || 0) - salePayments(s.id));
+}
 function customerBalance(cid) {
-  const owed = sales.filter((s) => !s.cancelled && s.customer_id === cid).reduce((sum, s) => sum + (s.total - (s.paid || 0)), 0);
-  const repaid = payments.filter((p) => p.customer_id === cid).reduce((sum, p) => sum + p.amount, 0);
-  return owed - repaid;
+  return sales.filter((s) => !s.cancelled && s.customer_id === cid).reduce((sum, s) => sum + saleOutstanding(s), 0);
 }
 
 function renderCredits() {
@@ -864,7 +876,7 @@ window.openCustomer = function (cid) {
   const c = customers.find((x) => x.id === cid);
   if (!c) return;
   const balance = customerBalance(cid);
-  const creditSales = sales.filter((s) => !s.cancelled && s.customer_id === cid && (s.total - (s.paid || 0)) > 0);
+  const creditSales = sales.filter((s) => !s.cancelled && s.customer_id === cid && saleOutstanding(s) > 0);
   const hist = payments.filter((p) => p.customer_id === cid).slice(0, 20);
   openModal(`
     <h2>${esc(c.name)}</h2>
@@ -875,7 +887,7 @@ window.openCustomer = function (cid) {
       <button class="btn btn-primary" style="margin-top:10px" onclick="addPayment(${cid})">Enregistrer le remboursement</button>` : `<p class="muted">Tout est remboursé ✅</p>`}
     ${creditSales.length > 0 ? `<h2 style="margin-top:16px">Ventes à crédit</h2>` + creditSales.map((s) => {
       const d = new Date(s.ts);
-      return `<div class="sale-line row"><div class="grow pname">Vente n°${s.id} — ${d.toLocaleDateString("fr-FR")}</div><b>${fmt(s.total - (s.paid || 0))}</b></div>`;
+      return `<div class="sale-line row"><div class="grow pname">Vente n°${s.id} — ${d.toLocaleDateString("fr-FR")}</div><b>${fmt(saleOutstanding(s))}</b></div>`;
     }).join("") : ""}
     ${hist.length > 0 ? `<h2 style="margin-top:16px">Remboursements</h2>` + hist.map((p) => {
       const d = new Date(p.ts);
@@ -889,7 +901,18 @@ window.addPayment = function (cid) {
   if (!(amount > 0)) { toast("Écris le montant reçu"); return; }
   const balance = customerBalance(cid);
   if (amount > balance) { toast("Le montant dépasse la dette (" + fmt(balance) + ")"); return; }
-  payments.unshift({ id: nextIds.payment++, ts: Date.now(), customer_id: cid, amount });
+  let rest = amount;
+  const unpaid = sales
+    .filter((s) => !s.cancelled && s.customer_id === cid && saleOutstanding(s) > 0)
+    .sort((a, b) => a.ts - b.ts);
+  const rows = [];
+  for (const s of unpaid) {
+    if (rest <= 0) break;
+    const part = Math.min(rest, saleOutstanding(s));
+    rows.push({ id: nextIds.payment++, ts: Date.now(), customer_id: cid, sale_id: s.id, amount: part });
+    rest -= part;
+  }
+  payments.unshift(...rows);
   persist();
   closeModal();
   renderCredits();
