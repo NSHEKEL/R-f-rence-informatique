@@ -146,6 +146,14 @@ public class MainActivity extends AppCompatActivity {
             @Override
             public void handleOnBackPressed() {
                 webView.evaluateJavascript("window.__easygestMobileAtHome === true", (String atHome) -> {
+                    if (!"true".equals(atHome)
+                            && ServerStore.MODE_STANDALONE.equals(ServerStore.mode(MainActivity.this))) {
+                        // The standalone screens are in-page navigation: no
+                        // WebView history exists, so Back means "dashboard".
+                        lastBack = 0;
+                        webView.evaluateJavascript("window.go && go('home')", null);
+                        return;
+                    }
                     if (!"true".equals(atHome) && webView.canGoBack()) {
                         lastBack = 0;
                         webView.goBack();

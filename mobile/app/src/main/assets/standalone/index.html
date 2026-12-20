@@ -5,17 +5,15 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <title>EasyGest — Boutique</title>
 <style>
-  :root { --brand:#1a56db; --ink:#0f172a; --muted:#64748b; --line:#e2e8f0; --bg:#f8fafc; }
+  :root { --brand:#1a56db; --ink:#0f172a; --muted:#64748b; --line:#e8edf3; --bg:#f4f7fb; }
   * { box-sizing:border-box; margin:0; padding:0; -webkit-tap-highlight-color:transparent; }
   body { font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--ink); font-size:16px; }
-  header { background:var(--brand); color:#fff; padding:12px 16px; position:sticky; top:0; z-index:5; }
+  header { background:var(--brand); color:#fff; padding:14px 16px; position:sticky; top:0; z-index:5; display:flex; align-items:center; gap:10px; }
   header h1 { font-size:17px; font-weight:700; }
   header p { font-size:12px; opacity:.85; margin-top:2px; }
-  nav { display:flex; background:#fff; border-bottom:1px solid var(--line); position:sticky; top:52px; z-index:5; }
-  nav button { flex:1; padding:12px 4px; border:0; background:none; font-size:13px; font-weight:600; color:var(--muted); border-bottom:3px solid transparent; }
-  nav button.on { color:var(--brand); border-bottom-color:var(--brand); }
-  main { padding:14px; padding-bottom:140px; max-width:640px; margin:0 auto; }
-  .card { background:#fff; border:1px solid var(--line); border-radius:14px; padding:14px; margin-bottom:12px; }
+  header .back { background:rgba(255,255,255,.18); border:0; color:#fff; width:34px; height:34px; border-radius:10px; font-size:18px; flex-shrink:0; }
+  main { padding:14px; padding-bottom:150px; max-width:640px; margin:0 auto; }
+  .card { background:#fff; border:1px solid var(--line); border-radius:16px; padding:14px; margin-bottom:12px; }
   .row { display:flex; align-items:center; gap:10px; }
   .grow { flex:1; min-width:0; }
   input, select { width:100%; padding:11px 12px; border:1px solid var(--line); border-radius:10px; font-size:16px; background:#fff; }
@@ -27,6 +25,30 @@
   .btn-small { padding:8px 12px; font-size:13px; }
   .muted { color:var(--muted); font-size:13px; }
   .big { font-size:24px; font-weight:800; }
+  .hidden { display:none !important; }
+  .empty { text-align:center; color:var(--muted); padding:30px 10px; font-size:14px; }
+  .total-row { display:flex; justify-content:space-between; align-items:center; }
+  .right { text-align:right; }
+  h2 { font-size:15px; font-weight:700; margin-bottom:8px; }
+  .toast { position:fixed; top:64px; left:50%; transform:translateX(-50%); background:#0f172a; color:#fff; padding:10px 18px; border-radius:999px; font-size:14px; z-index:50; box-shadow:0 4px 14px rgba(0,0,0,.25); }
+
+  /* ---------- dashboard ---------- */
+  .perf { background:#fff; border:1px solid var(--line); border-radius:16px; padding:16px; margin-bottom:14px; }
+  .perf .grid { display:flex; gap:8px; text-align:center; }
+  .perf .cell { flex:1; }
+  .perf .amount { font-size:17px; font-weight:800; }
+  .perf .lbl { font-size:11px; color:var(--muted); margin-top:3px; text-transform:uppercase; letter-spacing:.03em; }
+  .perf .hero { color:var(--brand); }
+  .tiles { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
+  .tile { background:#fff; border:1px solid var(--line); border-radius:16px; padding:16px 14px; cursor:pointer; }
+  .tile:active { transform:scale(.98); }
+  .tile .ico { width:44px; height:44px; border-radius:12px; display:flex; align-items:center; justify-content:center; font-size:22px; margin-bottom:10px; }
+  .tile .t { font-weight:700; font-size:15px; }
+  .tile .s { font-size:12px; color:var(--muted); margin-top:2px; }
+  .ico-blue { background:#e3edff; } .ico-green { background:#d9f7e8; } .ico-amber { background:#fdf0d3; }
+  .ico-violet { background:#f0e4fd; } .ico-rose { background:#fde3e8; } .ico-teal { background:#d9f5f3; }
+
+  /* ---------- lists ---------- */
   .product { display:flex; align-items:center; gap:10px; padding:12px; background:#fff; border:1px solid var(--line); border-radius:12px; margin-bottom:8px; }
   .product:active { background:#eff6ff; }
   .pname { font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
@@ -35,41 +57,90 @@
   .stock-low { color:#b91c1c; font-weight:700; }
   .qty-ctl { display:flex; align-items:center; gap:8px; }
   .qty-ctl button { width:34px; height:34px; border-radius:8px; border:1px solid var(--line); background:#fff; font-size:18px; font-weight:700; }
-  .cartbar { position:fixed; bottom:0; left:0; right:0; background:#fff; border-top:1px solid var(--line); padding:12px 14px; z-index:10; }
-  .cartbar-inner { max-width:640px; margin:0 auto; }
   .sale-line { padding:10px 0; border-bottom:1px solid var(--line); }
   .sale-line:last-child { border-bottom:0; }
-  .hidden { display:none !important; }
-  .toast { position:fixed; top:64px; left:50%; transform:translateX(-50%); background:#0f172a; color:#fff; padding:10px 18px; border-radius:999px; font-size:14px; z-index:50; box-shadow:0 4px 14px rgba(0,0,0,.25); }
-  .empty { text-align:center; color:var(--muted); padding:30px 10px; font-size:14px; }
-  .total-row { display:flex; justify-content:space-between; align-items:center; }
-  .right { text-align:right; }
-  h2 { font-size:15px; font-weight:700; margin-bottom:8px; }
+  .bar-row { display:flex; align-items:center; gap:8px; margin-bottom:8px; font-size:13px; }
+  .bar-track { flex:1; height:10px; background:#eef2f7; border-radius:99px; overflow:hidden; }
+  .bar-fill { height:100%; background:var(--brand); border-radius:99px; }
+
+  .cartbar { position:fixed; bottom:0; left:0; right:0; background:#fff; border-top:1px solid var(--line); padding:12px 14px; z-index:10; }
+  .cartbar-inner { max-width:640px; margin:0 auto; }
 </style>
 </head>
 <body>
 <header>
-  <h1 id="shop-name">Ma boutique</h1>
-  <p id="today-line"></p>
+  <button class="back hidden" id="back">←</button>
+  <div>
+    <h1 id="shop-name">Ma boutique</h1>
+    <p id="screen-sub">Tableau de bord</p>
+  </div>
 </header>
-<nav>
-  <button data-tab="sell" class="on">Vendre</button>
-  <button data-tab="products">Articles</button>
-  <button data-tab="sales">Ventes</button>
-  <button data-tab="settings">Réglages</button>
-</nav>
 <main>
-  <section id="tab-sell">
+
+  <!-- ================= TABLEAU DE BORD ================= -->
+  <section id="screen-home">
+    <div class="perf">
+      <div class="lbl" style="margin-bottom:8px">Performances des ventes</div>
+      <div class="grid">
+        <div class="cell">
+          <div class="amount" id="perf-today">0 F</div>
+          <div class="lbl">Aujourd'hui</div>
+          <div class="lbl" id="perf-today-count"></div>
+        </div>
+        <div class="cell">
+          <div class="amount" id="perf-month">0 F</div>
+          <div class="lbl">Ce mois</div>
+        </div>
+        <div class="cell">
+          <div class="amount hero" id="perf-record">0 F</div>
+          <div class="lbl">Record / jour</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="tiles">
+      <div class="tile" tabindex="0" role="button" onclick="go('sell')" onkeydown="if(event.key==='Enter'||event.key===' ')go('sell')">
+        <div class="ico ico-green">🧾</div>
+        <div class="t">Vendre</div>
+        <div class="s">Panier &amp; encaissement</div>
+      </div>
+      <div class="tile" tabindex="0" role="button" onclick="go('products')" onkeydown="if(event.key==='Enter'||event.key===' ')go('products')">
+        <div class="ico ico-blue">📦</div>
+        <div class="t">Mes articles</div>
+        <div class="s">Catalogue, prix &amp; stock</div>
+      </div>
+      <div class="tile" tabindex="0" role="button" onclick="go('sales')" onkeydown="if(event.key==='Enter'||event.key===' ')go('sales')">
+        <div class="ico ico-amber">🧮</div>
+        <div class="t">Ventes</div>
+        <div class="s">Historique &amp; annulations</div>
+      </div>
+      <div class="tile" tabindex="0" role="button" onclick="go('stats')" onkeydown="if(event.key==='Enter'||event.key===' ')go('stats')">
+        <div class="ico ico-violet">📊</div>
+        <div class="t">Statistiques</div>
+        <div class="s">Rapports &amp; analyses</div>
+      </div>
+      <div class="tile" tabindex="0" role="button" onclick="go('settings')" onkeydown="if(event.key==='Enter'||event.key===' ')go('settings')">
+        <div class="ico ico-teal">⚙️</div>
+        <div class="t">Réglages</div>
+        <div class="s">Boutique &amp; sauvegarde</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= VENDRE ================= -->
+  <section id="screen-sell" class="hidden">
     <input id="search" type="search" placeholder="Rechercher un article ou scanner un code…" autocomplete="off">
     <div id="product-pick" style="margin-top:12px"></div>
   </section>
 
-  <section id="tab-products" class="hidden">
+  <!-- ================= ARTICLES ================= -->
+  <section id="screen-products" class="hidden">
     <button class="btn btn-primary" id="add-product" style="margin-bottom:12px">+ Nouvel article</button>
     <div id="product-list"></div>
   </section>
 
-  <section id="tab-sales" class="hidden">
+  <!-- ================= VENTES ================= -->
+  <section id="screen-sales" class="hidden">
     <div class="card">
       <div class="total-row">
         <span class="muted">Total du jour</span>
@@ -80,7 +151,20 @@
     <div id="sales-list"></div>
   </section>
 
-  <section id="tab-settings" class="hidden">
+  <!-- ================= STATISTIQUES ================= -->
+  <section id="screen-stats" class="hidden">
+    <div class="card">
+      <h2>7 derniers jours</h2>
+      <div id="stats-days"></div>
+    </div>
+    <div class="card">
+      <h2>Meilleurs articles (quantités vendues)</h2>
+      <div id="stats-top"></div>
+    </div>
+  </section>
+
+  <!-- ================= RÉGLAGES ================= -->
+  <section id="screen-settings" class="hidden">
     <div class="card">
       <h2>Boutique</h2>
       <label>Nom de la boutique</label>
@@ -134,10 +218,10 @@ const store = {
 
 /* ---------- data ---------- */
 const data = store.get("data") || {};
-let cfg = data.cfg || store.get("cfg") || null;           // { name }
-let products = data.products || store.get("products") || [];   // { id, name, price, stock, barcode }
-let sales = data.sales || store.get("sales") || [];         // { id, ts, lines:[{product_id,name,price,qty}], total, cancelled }
-let cart = [];                                // { product_id, qty }
+let cfg = data.cfg || store.get("cfg") || null;
+let products = data.products || store.get("products") || [];
+let sales = data.sales || store.get("sales") || [];
+let cart = [];
 let nextIds = data.ids || store.get("ids") || { product: 1, sale: 1 };
 
 function persist() {
@@ -166,12 +250,40 @@ function openModal(html, locked) {
   $("modal").classList.remove("hidden");
 }
 
+/* ---------- navigation ---------- */
+const TITLES = {
+  home: "Tableau de bord",
+  sell: "Vendre",
+  products: "Mes articles",
+  sales: "Ventes",
+  stats: "Statistiques",
+  settings: "Réglages",
+};
+let screen = "home";
+
+function go(name) {
+  screen = name;
+  ["home", "sell", "products", "sales", "stats", "settings"].forEach((s) => $("screen-" + s).classList.toggle("hidden", s !== name));
+  $("back").classList.toggle("hidden", name === "home");
+  $("screen-sub").textContent = TITLES[name] || "";
+  window.__easygestMobileAtHome = name === "home";
+  renderCartBar();
+  if (name === "home") renderHome();
+  if (name === "products") renderProducts();
+  if (name === "sales") renderSales();
+  if (name === "sell") renderPick();
+  if (name === "stats") renderStats();
+  if (name === "settings") renderSettings();
+}
+window.go = go;
+$("back").addEventListener("click", () => go("home"));
+
 /* ---------- first run ---------- */
 function ensureSetup() {
   if (cfg) return;
   openModal(`
     <h2>Bienvenue sur EasyGest</h2>
-    <p class="muted" style="margin:8px 0 4px">Comment s'appelle ta boutique ? Tout le reste se règle ensuite dans l'onglet Articles.</p>
+    <p class="muted" style="margin:8px 0 4px">Comment s'appelle ta boutique ? Tout le reste se règle ensuite dans Mes articles.</p>
     <input id="setup-name" type="text" placeholder="Ex. Boutique Awa" style="margin-top:10px">
     <button class="btn btn-primary" style="margin-top:14px" onclick="finishSetup()">Commencer à vendre</button>
   `, true);
@@ -183,26 +295,41 @@ window.finishSetup = function () {
   closeModal();
   renderAll();
   toast("Boutique prête — ajoute tes articles !");
-  switchTab("products");
+  go("products");
 };
 
-/* ---------- navigation ---------- */
-function switchTab(tab) {
-  document.querySelectorAll("nav button").forEach((b) => b.classList.toggle("on", b.dataset.tab === tab));
-  ["sell", "products", "sales", "settings"].forEach((t) => $("tab-" + t).classList.toggle("hidden", t !== tab));
-  if (tab === "products") renderProducts();
-  if (tab === "sales") renderSales();
-  if (tab === "sell") renderPick();
-  if (tab === "settings") renderSettings();
+/* ---------- dashboard ---------- */
+function sameDay(a, b) {
+  const x = new Date(a), y = new Date(b);
+  return x.getFullYear() === y.getFullYear() && x.getMonth() === y.getMonth() && x.getDate() === y.getDate();
 }
-document.querySelectorAll("nav button").forEach((b) => b.addEventListener("click", () => switchTab(b.dataset.tab)));
+function sameMonth(a, b) {
+  const x = new Date(a), y = new Date(b);
+  return x.getFullYear() === y.getFullYear() && x.getMonth() === y.getMonth();
+}
 
-/* ---------- sell tab ---------- */
+function renderHome() {
+  const now = Date.now();
+  const valid = sales.filter((s) => !s.cancelled);
+  const today = valid.filter((s) => sameDay(s.ts, now));
+  const month = valid.filter((s) => sameMonth(s.ts, now));
+  $("perf-today").textContent = fmt(today.reduce((sum, s) => sum + s.total, 0));
+  $("perf-today-count").textContent = today.length + " vente(s)";
+  $("perf-month").textContent = fmt(month.reduce((sum, s) => sum + s.total, 0));
+  const byDay = {};
+  valid.forEach((s) => {
+    const key = new Date(s.ts).toDateString();
+    byDay[key] = (byDay[key] || 0) + s.total;
+  });
+  $("perf-record").textContent = fmt(Math.max(0, ...Object.values(byDay)));
+}
+
+/* ---------- sell ---------- */
 function renderPick() {
   const q = $("search").value.trim().toLowerCase();
   const list = products.filter((p) => !q || p.name.toLowerCase().includes(q) || (p.barcode || "").toLowerCase().includes(q));
   $("product-pick").innerHTML = list.length === 0
-    ? `<div class="empty">${products.length === 0 ? "Aucun article pour l'instant — va dans l'onglet Articles pour créer le premier." : "Aucun article ne correspond."}</div>`
+    ? `<div class="empty">${products.length === 0 ? "Aucun article pour l'instant — crée le premier dans Mes articles." : "Aucun article ne correspond."}</div>`
     : list.map((p) => `
       <div class="product" onclick="addToCart(${p.id})">
         <div class="grow">
@@ -238,7 +365,7 @@ function cartTotal() { return cartLines().reduce((sum, l) => sum + l.product.pri
 
 function renderCartBar() {
   const lines = cartLines();
-  $("cartbar").classList.toggle("hidden", lines.length === 0);
+  $("cartbar").classList.toggle("hidden", lines.length === 0 || screen !== "sell");
   $("cart-count").textContent = lines.reduce((sum, l) => sum + l.qty, 0) + " article(s)";
   $("cart-total").textContent = fmt(cartTotal());
 }
@@ -314,7 +441,7 @@ window.confirmSale = function () {
   toast("Vente enregistrée — " + fmt(sale.total));
 };
 
-/* ---------- products tab ---------- */
+/* ---------- products ---------- */
 function renderProducts() {
   $("product-list").innerHTML = products.length === 0
     ? `<div class="empty">Aucun article. Crée ton premier article avec le bouton ci-dessus.</div>`
@@ -377,12 +504,7 @@ window.deleteProduct = function (id) {
   renderPick();
 };
 
-/* ---------- sales tab ---------- */
-function sameDay(a, b) {
-  const x = new Date(a), y = new Date(b);
-  return x.getFullYear() === y.getFullYear() && x.getMonth() === y.getMonth() && x.getDate() === y.getDate();
-}
-
+/* ---------- sales ---------- */
 function renderSales() {
   const now = Date.now();
   const today = sales.filter((s) => !s.cancelled && sameDay(s.ts, now));
@@ -433,7 +555,42 @@ window.cancelSale = function (id) {
   toast("Vente annulée, stock remis");
 };
 
-/* ---------- settings tab ---------- */
+/* ---------- statistics ---------- */
+function renderStats() {
+  const valid = sales.filter((s) => !s.cancelled);
+  const days = [];
+  for (let i = 6; i >= 0; i--) {
+    const d = new Date();
+    d.setDate(d.getDate() - i);
+    const total = valid.filter((s) => sameDay(s.ts, d.getTime())).reduce((sum, s) => sum + s.total, 0);
+    days.push({ label: d.toLocaleDateString("fr-FR", { weekday: "short", day: "numeric" }), total });
+  }
+  const max = Math.max(1, ...days.map((d) => d.total));
+  $("stats-days").innerHTML = days.map((d) => `
+    <div class="bar-row">
+      <span style="width:70px" class="muted">${esc(d.label)}</span>
+      <div class="bar-track"><div class="bar-fill" style="width:${Math.round((d.total / max) * 100)}%"></div></div>
+      <b style="width:80px" class="right">${fmt(d.total)}</b>
+    </div>`).join("");
+  const tally = {};
+  valid.forEach((s) => s.lines.forEach((l) => {
+    const key = String(l.product_id);
+    tally[key] = tally[key] || { name: l.name, qty: 0, total: 0 };
+    tally[key].qty += l.qty;
+    tally[key].total += l.price * l.qty;
+  }));
+  const top = Object.values(tally).sort((a, b) => b.qty - a.qty).slice(0, 5);
+  $("stats-top").innerHTML = top.length === 0
+    ? `<div class="empty">Aucune vente encore.</div>`
+    : top.map((t) => `
+      <div class="sale-line row">
+        <div class="grow pname">${esc(t.name)}</div>
+        <span class="muted">${t.qty} vendu(s)</span>
+        <b>${fmt(t.total)}</b>
+      </div>`).join("");
+}
+
+/* ---------- settings ---------- */
 function renderSettings() {
   $("cfg-name").value = cfg?.name || "";
 }
@@ -461,11 +618,12 @@ $("export-data").addEventListener("click", () => {
 /* ---------- boot ---------- */
 function renderAll() {
   $("shop-name").textContent = cfg?.name || "Ma boutique";
-  $("today-line").textContent = new Date().toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" });
+  renderHome();
   renderPick();
   renderCartBar();
 }
 renderAll();
+go("home");
 ensureSetup();
 </script>
 </body>
