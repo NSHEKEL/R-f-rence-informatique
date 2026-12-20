@@ -147,6 +147,14 @@ jobs:
           body: |
             **EasyGest — gestion de vente et de stock.**
             
+            ### Mode autonome enrichi 2.18.74
+            - Approvisionnement : entrées de stock avec fournisseur et prix
+              d'achat, annulation encadrée.
+            - Crédits : vente à crédit avec acompte, dettes clients,
+              remboursements rattachés à chaque vente.
+            - Devis et proforma : création sans toucher au stock,
+              transformation en vente en un geste.
+
             ### Tableau de bord mobile autonome 2.18.73
             - Mode « Vendre sur ce téléphone » : accueil tableau de bord avec
               performances du jour, du mois et record — tuiles Vendre,
