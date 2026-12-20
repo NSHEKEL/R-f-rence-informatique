@@ -899,13 +899,14 @@ function renderCredits() {
       </div>
       <div class="muted" style="margin-top:4px">${withDebt.length} client(s) endetté(s)</div>
     </div>`;
-  $("credits-list").innerHTML = withDebt.length === 0
+  const all = customers.map((c) => ({ ...c, balance: customerBalance(c.id) })).sort((a, b) => b.balance - a.balance);
+  $("credits-list").innerHTML = all.length === 0
     ? `<div class="empty">Aucune dette en cours. Pour vendre à crédit, choisis « À crédit » au moment d'encaisser.</div>`
-    : withDebt.sort((a, b) => b.balance - a.balance).map((c) => `
-      <div class="product" onclick="openCustomer(${c.id})">
+    : all.map((c) => `
+      <div class="product" onclick="openCustomer(${c.id})"${c.balance <= 0 ? ' style="opacity:.55"' : ""}>
         <div class="grow">
           <div class="pname">${esc(c.name)}</div>
-          <div class="pmeta">Doit <b class="stock-low">${fmt(c.balance)}</b></div>
+          <div class="pmeta">${c.balance > 0 ? `Doit <b class="stock-low">${fmt(c.balance)}</b>` : "Tout est remboursé — historique consultable"}</div>
         </div>
       </div>`).join("");
 }
@@ -956,6 +957,202 @@ window.addPayment = function (cid) {
   closeModal();
   renderCredits();
   toast("Remboursement enregistré — " + fmt(amount));
+};
+
+/* ---------- quotes (devis & proforma) ---------- */
+function renderQuotes() {
+  $("quotes-list").innerHTML = quotes.length === 0
+    ? `<div class="empty">Aucun document. Crée un devis ou une proforma avec le bouton ci-dessus — le stock n'est pas touché.</div>`
+    : quotes.map((q) => {
+        const d = new Date(q.ts);
+        const status = q.status === "converted" ? ' · <span class="muted">transformée en vente</span>' : q.status === "cancelled" ? ' · <span class="stock-low">annulé</span>' : "";
+        return `
+        <div class="product" onclick="openQuote(${q.id})">
+          <div class="grow">
+            <div class="pname">${q.kind === "proforma" ? "Proforma" : "Devis"} n°${q.id}${q.customer ? " — " + esc(q.customer) : ""}</div>
+            <div class="pmeta">${d.toLocaleDateString("fr-FR")} · ${q.lines.reduce((sum, l) => sum + l.qty, 0)} article(s)${status}</div>
+          </div>
+          <span class="price">${fmt(q.total)}</span>
+        </div>`;
+      }).join("");
+}
+
+$("add-quote").addEventListener("click", () => {
+  quoteCart = [];
+  quoteKind = "devis";
+  $("qn-customer").value = "";
+  go("quotenew");
+});
+
+function paintQuoteKind() {
+  [["qn-kind-devis", "devis"], ["qn-kind-proforma", "proforma"]].forEach(([id, kind]) => {
+    const el = $(id);
+    const active = quoteKind === kind;
+    el.style.background = active ? "var(--brand)" : "#f1f5f9";
+    el.style.color = active ? "#fff" : "var(--ink)";
+  });
+}
+$("qn-kind-devis").addEventListener("click", () => { quoteKind = "devis"; paintQuoteKind(); });
+$("qn-kind-proforma").addEventListener("click", () => { quoteKind = "proforma"; paintQuoteKind(); });
+
+$("qn-add-line").addEventListener("click", () => {
+  if (products.length === 0) { toast("Crée d'abord un article dans Mes articles"); return; }
+  openModal(`
+    <h2>Quel article ?</h2>
+    ${products.map((p) => `
+      <div class="product" onclick="pickQuoteProduct(${p.id})">
+        <div class="grow">
+          <div class="pname">${esc(p.name)}</div>
+          <div class="pmeta">${fmt(p.price)} · stock ${p.stock}</div>
+        </div>
+      </div>`).join("")}
+  `);
+});
+
+window.pickQuoteProduct = function (id) {
+  const p = products.find((x) => x.id === id);
+  if (!p) return;
+  if (quoteCart.find((l) => l.product_id === id)) { toast("Déjà dans la liste — ajuste la quantité"); closeModal(); return; }
+  quoteCart.push({ product_id: id, qty: 1, price: p.price });
+  closeModal();
+  renderQuoteForm();
+};
+
+function renderQuoteForm() {
+  paintQuoteKind();
+  if (quoteCart.length === 0) {
+    $("qn-lines").innerHTML = `<div class="empty">Ajoute les articles du document.</div>`;
+  } else {
+    $("qn-lines").innerHTML = quoteCart.map((l, i) => {
+      const p = products.find((x) => x.id === l.product_id);
+      if (!p) return "";
+      return `
+      <div class="card">
+        <div class="row" style="margin-bottom:6px">
+          <div class="grow pname">${esc(p.name)}</div>
+          <button class="btn btn-danger btn-small" onclick="dropQuoteLine(${i})">Retirer</button>
+        </div>
+        <div class="row">
+          <div class="grow">
+            <label style="margin-top:0">Quantité</label>
+            <input type="number" min="1" inputmode="numeric" value="${l.qty}" onchange="setQuoteLine(${i},'qty',this.value)">
+          </div>
+          <div class="grow">
+            <label style="margin-top:0">Prix proposé / pièce (F)</label>
+            <input type="number" min="0" inputmode="numeric" value="${l.price}" onchange="setQuoteLine(${i},'price',this.value)">
+          </div>
+        </div>
+      </div>`;
+    }).join("");
+  }
+  $("qn-total").textContent = fmt(quoteCart.reduce((sum, l) => sum + l.price * l.qty, 0));
+}
+
+window.setQuoteLine = function (i, field, value) {
+  const line = quoteCart[i];
+  if (!line) return;
+  line[field] = Math.max(0, Math.round(Number(value) || 0));
+  renderQuoteForm();
+};
+
+window.dropQuoteLine = function (i) {
+  quoteCart.splice(i, 1);
+  renderQuoteForm();
+};
+
+$("qn-validate").addEventListener("click", () => {
+  const bad = quoteCart.find((l) => l.qty < 1);
+  if (bad) {
+    const p = products.find((x) => x.id === bad.product_id);
+    toast("Quantité manquante pour " + (p ? p.name : "un article"));
+    return;
+  }
+  const free = quoteCart.find((l) => !(l.price > 0));
+  if (free) {
+    const p = products.find((x) => x.id === free.product_id);
+    toast("Prix manquant pour " + (p ? p.name : "un article"));
+    return;
+  }
+  const lines = quoteCart.filter((l) => products.some((p) => p.id === l.product_id));
+  if (lines.length === 0) { toast("Ajoute au moins un article"); return; }
+  const quote = {
+    id: nextIds.quote++,
+    ts: Date.now(),
+    kind: quoteKind,
+    customer: $("qn-customer").value.trim(),
+    lines: lines.map((l) => {
+      const p = products.find((x) => x.id === l.product_id);
+      return { product_id: l.product_id, name: p.name, price: l.price, qty: l.qty };
+    }),
+    total: lines.reduce((sum, l) => sum + l.price * l.qty, 0),
+    status: "open",
+  };
+  quotes.unshift(quote);
+  quoteCart = [];
+  persist();
+  toast((quote.kind === "proforma" ? "Proforma" : "Devis") + " n°" + quote.id + " enregistré — stock inchangé");
+  go("quotes");
+});
+
+window.openQuote = function (id) {
+  const q = quotes.find((x) => x.id === id);
+  if (!q) return;
+  const d = new Date(q.ts);
+  openModal(`
+    <h2>${q.kind === "proforma" ? "Proforma" : "Devis"} n°${q.id}</h2>
+    <p class="muted" style="margin-bottom:8px">${d.toLocaleDateString("fr-FR")}${q.customer ? " — " + esc(q.customer) : ""}</p>
+    ${q.lines.map((l) => `<div class="sale-line row"><div class="grow pname">${esc(l.name)} × ${l.qty}</div><b>${fmt(l.price * l.qty)}</b></div>`).join("")}
+    <div class="total-row" style="margin-top:12px"><span class="muted">Total</span><span class="big">${fmt(q.total)}</span></div>
+    ${q.status === "open" ? `
+      <button class="btn btn-primary" style="width:100%;margin-top:12px" onclick="convertQuote(${q.id})">Transformer en vente — le stock diminue</button>
+      <button class="btn btn-danger" style="width:100%;margin-top:8px" onclick="cancelQuote(${q.id})">Annuler le document</button>`
+    : q.status === "converted" ? `<p class="muted" style="margin-top:10px">Transformée en vente n°${q.sale_id}.</p>` : `<p class="stock-low" style="margin-top:10px">Document annulé.</p>`}
+  `);
+};
+
+window.convertQuote = function (id) {
+  const q = quotes.find((x) => x.id === id);
+  if (!q || q.status !== "open") return;
+  const short = q.lines.find((l) => {
+    const p = products.find((x) => x.id === l.product_id);
+    return !p || p.stock < l.qty;
+  });
+  if (short) {
+    const p = products.find((x) => x.id === short.product_id);
+    toast("Stock insuffisant pour " + short.name + (p ? " — " + p.stock + " en stock" : " — article supprimé"));
+    return;
+  }
+  if (!confirm("Transformer en vente comptant de " + fmt(q.total) + " ?")) return;
+  const sale = {
+    id: nextIds.sale++,
+    ts: Date.now(),
+    lines: q.lines.map((l) => ({ product_id: l.product_id, name: l.name, price: l.price, qty: l.qty })),
+    total: q.total,
+    cancelled: false,
+  };
+  q.lines.forEach((l) => {
+    const p = products.find((x) => x.id === l.product_id);
+    p.stock = Math.max(0, p.stock - l.qty);
+  });
+  sales.unshift(sale);
+  q.status = "converted";
+  q.sale_id = sale.id;
+  persist();
+  closeModal();
+  renderQuotes();
+  renderPick();
+  toast("Vente n°" + sale.id + " enregistrée — " + fmt(sale.total));
+};
+
+window.cancelQuote = function (id) {
+  const q = quotes.find((x) => x.id === id);
+  if (!q || q.status !== "open") return;
+  if (!confirm("Annuler ce document ?")) return;
+  q.status = "cancelled";
+  persist();
+  closeModal();
+  renderQuotes();
+  toast("Document annulé");
 };
 
 /* ---------- statistics ---------- */
