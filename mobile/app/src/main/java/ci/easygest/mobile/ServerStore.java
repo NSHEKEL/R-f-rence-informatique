@@ -121,6 +121,6 @@ final class ServerStore {
     private static boolean isLocalAddress(String value) {
         String host = value.split("/")[0].split(":")[0];
         return host.equalsIgnoreCase("localhost")
-                || host.matches("\d{1,3}(\.\d{1,3}){3}");
+                || host.matches("\\d{1,3}(\\.\\d{1,3}){3}");
     }
 }
