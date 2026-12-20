@@ -1194,6 +1194,210 @@ window.cancelQuote = function (id) {
   toast("Document annulé");
 };
 
+/* ---------- orders (commandes & livraisons) ---------- */
+function renderOrders() {
+  $("orders-list").innerHTML = orders.length === 0
+    ? `<div class="empty">Aucune commande. Enregistre les commandes des clients — le stock n'est touché qu'à la livraison.</div>`
+    : orders.map((o) => {
+        const d = new Date(o.ts);
+        const rest = o.total - (o.deposit || 0);
+        const status = o.status === "delivered" ? ' · <span class="muted">livrée</span>' : o.status === "cancelled" ? ' · <span class="stock-low">annulée</span>' : "";
+        return `
+        <div class="product" onclick="openOrder(${o.id})">
+          <div class="grow">
+            <div class="pname">Commande n°${o.id} — ${esc(o.customer)}</div>
+            <div class="pmeta">${d.toLocaleDateString("fr-FR")}${o.phone ? " · " + esc(o.phone) : ""}${rest > 0 && o.status === "open" ? " · reste " + fmt(rest) : ""}${status}</div>
+          </div>
+          <span class="price">${fmt(o.total)}</span>
+        </div>`;
+      }).join("");
+}
+
+$("add-order").addEventListener("click", () => {
+  orderCart = [];
+  $("on-customer").value = "";
+  $("on-phone").value = "";
+  $("on-deposit").value = 0;
+  go("ordernew");
+});
+
+$("on-add-line").addEventListener("click", () => {
+  if (products.length === 0) { toast("Crée d'abord un article dans Mes articles"); return; }
+  openModal(`
+    <h2>Quel article ?</h2>
+    ${products.map((p) => `
+      <div class="product" onclick="pickOrderProduct(${p.id})">
+        <div class="grow">
+          <div class="pname">${esc(p.name)}</div>
+          <div class="pmeta">${fmt(p.price)} · stock ${p.stock}</div>
+        </div>
+      </div>`).join("")}
+  `);
+});
+
+window.pickOrderProduct = function (id) {
+  const p = products.find((x) => x.id === id);
+  if (!p) return;
+  if (orderCart.find((l) => l.product_id === id)) { toast("Déjà dans la liste — ajuste la quantité"); closeModal(); return; }
+  orderCart.push({ product_id: id, qty: 1, price: p.price });
+  closeModal();
+  renderOrderForm();
+};
+
+function renderOrderForm() {
+  if (orderCart.length === 0) {
+    $("on-lines").innerHTML = `<div class="empty">Ajoute les articles commandés.</div>`;
+  } else {
+    $("on-lines").innerHTML = orderCart.map((l, i) => {
+      const p = products.find((x) => x.id === l.product_id);
+      if (!p) return "";
+      return `
+      <div class="card">
+        <div class="row" style="margin-bottom:6px">
+          <div class="grow pname">${esc(p.name)}</div>
+          <button class="btn btn-danger btn-small" onclick="dropOrderLine(${i})">Retirer</button>
+        </div>
+        <div class="row">
+          <div class="grow">
+            <label style="margin-top:0">Quantité</label>
+            <input type="number" min="1" inputmode="numeric" value="${l.qty}" onchange="setOrderLine(${i},'qty',this.value)">
+          </div>
+          <div class="grow">
+            <label style="margin-top:0">Prix / pièce (F)</label>
+            <input type="number" min="0" inputmode="numeric" value="${l.price}" onchange="setOrderLine(${i},'price',this.value)">
+          </div>
+        </div>
+      </div>`;
+    }).join("");
+  }
+  $("on-total").textContent = fmt(orderCart.reduce((sum, l) => sum + l.price * l.qty, 0));
+}
+
+window.setOrderLine = function (i, field, value) {
+  const line = orderCart[i];
+  if (!line) return;
+  line[field] = Math.max(0, Math.round(Number(value) || 0));
+  renderOrderForm();
+};
+
+window.dropOrderLine = function (i) {
+  orderCart.splice(i, 1);
+  renderOrderForm();
+};
+
+$("on-validate").addEventListener("click", () => {
+  const customer = $("on-customer").value.trim();
+  if (!customer) { toast("Écris le nom du client"); return; }
+  const bad = orderCart.find((l) => l.qty < 1);
+  if (bad) {
+    const p = products.find((x) => x.id === bad.product_id);
+    toast("Quantité manquante pour " + (p ? p.name : "un article"));
+    return;
+  }
+  const free = orderCart.find((l) => !(l.price > 0));
+  if (free) {
+    const p = products.find((x) => x.id === free.product_id);
+    toast("Prix manquant pour " + (p ? p.name : "un article"));
+    return;
+  }
+  const lines = orderCart.filter((l) => products.some((p) => p.id === l.product_id));
+  if (lines.length === 0) { toast("Ajoute au moins un article"); return; }
+  const total = lines.reduce((sum, l) => sum + l.price * l.qty, 0);
+  let deposit = Math.round(Number($("on-deposit").value) || 0);
+  if (deposit < 0) deposit = 0;
+  if (deposit > total) { toast("L'acompte dépasse le total"); return; }
+  const order = {
+    id: nextIds.order++,
+    ts: Date.now(),
+    customer,
+    phone: $("on-phone").value.trim(),
+    lines: lines.map((l) => {
+      const p = products.find((x) => x.id === l.product_id);
+      return { product_id: l.product_id, name: p.name, price: l.price, qty: l.qty };
+    }),
+    total,
+    deposit,
+    status: "open",
+  };
+  orders.unshift(order);
+  orderCart = [];
+  persist();
+  toast("Commande n°" + order.id + " enregistrée — stock inchangé");
+  go("orders");
+});
+
+window.openOrder = function (id) {
+  const o = orders.find((x) => x.id === id);
+  if (!o) return;
+  const d = new Date(o.ts);
+  const rest = o.total - (o.deposit || 0);
+  openModal(`
+    <h2>Commande n°${o.id}</h2>
+    <p class="muted" style="margin-bottom:8px">${d.toLocaleDateString("fr-FR")} — ${esc(o.customer)}${o.phone ? " · " + esc(o.phone) : ""}</p>
+    ${o.lines.map((l) => `<div class="sale-line row"><div class="grow pname">${esc(l.name)} × ${l.qty}</div><b>${fmt(l.price * l.qty)}</b></div>`).join("")}
+    <div class="total-row" style="margin-top:12px"><span class="muted">Total</span><span class="big">${fmt(o.total)}</span></div>
+    ${o.deposit > 0 ? `<div class="total-row" style="margin-top:4px"><span class="muted">Acompte reçu</span><b>${fmt(o.deposit)}</b></div><div class="total-row" style="margin-top:4px"><span class="muted">Reste à payer</span><b class="stock-low">${fmt(rest)}</b></div>` : ""}
+    ${o.status === "open" ? `
+      <button class="btn btn-primary" style="width:100%;margin-top:12px" onclick="deliverOrder(${o.id})">Livrer — devient une vente, le stock diminue</button>
+      <button class="btn btn-danger" style="width:100%;margin-top:8px" onclick="cancelOrder(${o.id})">Annuler la commande</button>`
+    : o.status === "delivered" ? `<p class="muted" style="margin-top:10px">Livrée — vente n°${o.sale_id}.</p>` : `<p class="stock-low" style="margin-top:10px">Commande annulée.</p>`}
+  `);
+};
+
+window.deliverOrder = function (id) {
+  const o = orders.find((x) => x.id === id);
+  if (!o || o.status !== "open") return;
+  const short = o.lines.find((l) => {
+    const p = products.find((x) => x.id === l.product_id);
+    return !p || p.stock < l.qty;
+  });
+  if (short) {
+    const p = products.find((x) => x.id === short.product_id);
+    toast("Stock insuffisant pour " + short.name + (p ? " — " + p.stock + " en stock" : " — article supprimé"));
+    return;
+  }
+  const rest = o.total - (o.deposit || 0);
+  if (!confirm("Livrer la commande ?" + (rest > 0 ? " Le reste de " + fmt(rest) + " part en dette du client." : ""))) return;
+  let customerId = null;
+  if (rest > 0) {
+    customerId = nextIds.customer++;
+    customers.push({ id: customerId, name: o.customer });
+  }
+  const sale = {
+    id: nextIds.sale++,
+    ts: Date.now(),
+    lines: o.lines.map((l) => ({ product_id: l.product_id, name: l.name, price: l.price, qty: l.qty })),
+    total: o.total,
+    cancelled: false,
+    customer_id: customerId,
+    paid: o.deposit || 0,
+  };
+  o.lines.forEach((l) => {
+    const p = products.find((x) => x.id === l.product_id);
+    p.stock = Math.max(0, p.stock - l.qty);
+  });
+  sales.unshift(sale);
+  o.status = "delivered";
+  o.sale_id = sale.id;
+  persist();
+  closeModal();
+  renderOrders();
+  renderPick();
+  toast("Livrée — vente n°" + sale.id + (rest > 0 ? ", dette " + fmt(rest) + " chez " + o.customer : ""));
+};
+
+window.cancelOrder = function (id) {
+  const o = orders.find((x) => x.id === id);
+  if (!o || o.status !== "open") return;
+  const warn = "Annuler cette commande ?" + (o.deposit > 0 ? " L'acompte de " + fmt(o.deposit) + " doit être restitué au client." : "");
+  if (!confirm(warn)) return;
+  o.status = "cancelled";
+  persist();
+  closeModal();
+  renderOrders();
+  toast("Commande annulée");
+};
+
 /* ---------- statistics ---------- */
 function renderStats() {
   const valid = sales.filter((s) => !s.cancelled);
