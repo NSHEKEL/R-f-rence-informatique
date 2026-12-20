@@ -896,13 +896,14 @@ function renderCredits() {
       </div>
       <div class="muted" style="margin-top:4px">${withDebt.length} client(s) endetté(s)</div>
     </div>`;
-  $("credits-list").innerHTML = withDebt.length === 0
+  const all = customers.map((c) => ({ ...c, balance: customerBalance(c.id) })).sort((a, b) => b.balance - a.balance);
+  $("credits-list").innerHTML = all.length === 0
     ? `<div class="empty">Aucune dette en cours. Pour vendre à crédit, choisis « À crédit » au moment d'encaisser.</div>`
-    : withDebt.sort((a, b) => b.balance - a.balance).map((c) => `
-      <div class="product" onclick="openCustomer(${c.id})">
+    : all.map((c) => `
+      <div class="product" onclick="openCustomer(${c.id})"${c.balance <= 0 ? ' style="opacity:.55"' : ""}>
         <div class="grow">
           <div class="pname">${esc(c.name)}</div>
-          <div class="pmeta">Doit <b class="stock-low">${fmt(c.balance)}</b></div>
+          <div class="pmeta">${c.balance > 0 ? `Doit <b class="stock-low">${fmt(c.balance)}</b>` : "Tout est remboursé — historique consultable"}</div>
         </div>
       </div>`).join("");
 }
@@ -1061,6 +1062,12 @@ $("qn-validate").addEventListener("click", () => {
   if (bad) {
     const p = products.find((x) => x.id === bad.product_id);
     toast("Quantité manquante pour " + (p ? p.name : "un article"));
+    return;
+  }
+  const free = quoteCart.find((l) => !(l.price > 0));
+  if (free) {
+    const p = products.find((x) => x.id === free.product_id);
+    toast("Prix manquant pour " + (p ? p.name : "un article"));
     return;
   }
   const lines = quoteCart.filter((l) => products.some((p) => p.id === l.product_id));
