@@ -134,6 +134,11 @@
         <div class="t">Devis &amp; proforma</div>
         <div class="s">Offres clients</div>
       </div>
+      <div class="tile" tabindex="0" role="button" onclick="go('orders')" onkeydown="if(event.key==='Enter'||event.key===' ')go('orders')">
+        <div class="ico ico-green">📋</div>
+        <div class="t">Commandes</div>
+        <div class="s">Acomptes &amp; livraisons</div>
+      </div>
       <div class="tile" tabindex="0" role="button" onclick="go('settings')" onkeydown="if(event.key==='Enter'||event.key===' ')go('settings')">
         <div class="ico ico-teal">⚙️</div>
         <div class="t">Réglages</div>
@@ -228,6 +233,33 @@
     <button class="btn btn-primary" id="qn-validate">Enregistrer — sans toucher au stock</button>
   </section>
 
+  <!-- ================= COMMANDES & LIVRAISONS ================= -->
+  <section id="screen-orders" class="hidden">
+    <button class="btn btn-primary" id="add-order" style="margin-bottom:12px">+ Nouvelle commande</button>
+    <div id="orders-list"></div>
+  </section>
+
+  <!-- ================= NOUVELLE COMMANDE ================= -->
+  <section id="screen-ordernew" class="hidden">
+    <div class="card">
+      <label>Client</label>
+      <input id="on-customer" type="text" placeholder="Ex. Awa">
+      <label>Téléphone (facultatif)</label>
+      <input id="on-phone" type="tel" inputmode="tel">
+    </div>
+    <div id="on-lines"></div>
+    <button class="btn btn-ghost" id="on-add-line" style="width:100%;margin-bottom:12px">+ Ajouter un article</button>
+    <div class="card">
+      <div class="total-row">
+        <span class="muted">Total commande</span>
+        <span class="big" id="on-total">0 F</span>
+      </div>
+      <label>Acompte reçu (F) — 0 si rien</label>
+      <input id="on-deposit" type="number" min="0" inputmode="numeric" value="0">
+    </div>
+    <button class="btn btn-primary" id="on-validate">Enregistrer — sans toucher au stock</button>
+  </section>
+
   <!-- ================= CRÉDITS & DETTES ================= -->
   <section id="screen-credits" class="hidden">
     <div id="credits-summary"></div>
@@ -296,8 +328,10 @@ let supplies = data.supplies || [];
 let customers = data.customers || [];
 let payments = data.payments || [];
 let quotes = data.quotes || [];
+let orders = data.orders || [];
 let cart = [];
 let quoteCart = [];
+let orderCart = [];
 let quoteKind = "devis";
 let supplyCart = [];
 let nextIds = data.ids || store.get("ids") || { product: 1, sale: 1, supply: 1 };
@@ -305,11 +339,12 @@ if (!nextIds.supply) nextIds.supply = 1;
 if (!nextIds.customer) nextIds.customer = 1;
 if (!nextIds.payment) nextIds.payment = 1;
 if (!nextIds.quote) nextIds.quote = 1;
+if (!nextIds.order) nextIds.order = 1;
 
 function persist() {
   // A single write: a process stop can never leave stock reduced without
   // its sale, which four independent writes allowed.
-  store.set("data", { cfg, products, sales, supplies, customers, payments, quotes, ids: nextIds });
+  store.set("data", { cfg, products, sales, supplies, customers, payments, quotes, orders, ids: nextIds });
 }
 
 /* ---------- helpers ---------- */
@@ -344,13 +379,15 @@ const TITLES = {
   credits: "Crédits & dettes",
   quotes: "Devis & proforma",
   quotenew: "Nouveau document",
+  orders: "Commandes & livraisons",
+  ordernew: "Nouvelle commande",
   settings: "Réglages",
 };
 let screen = "home";
 
 function go(name) {
   screen = name;
-  ["home", "sell", "products", "sales", "stats", "supplies", "supplynew", "credits", "quotes", "quotenew", "settings"].forEach((s) => $("screen-" + s).classList.toggle("hidden", s !== name));
+  ["home", "sell", "products", "sales", "stats", "supplies", "supplynew", "credits", "quotes", "quotenew", "orders", "ordernew", "settings"].forEach((s) => $("screen-" + s).classList.toggle("hidden", s !== name));
   $("back").classList.toggle("hidden", name === "home");
   $("screen-sub").textContent = TITLES[name] || "";
   window.__easygestMobileAtHome = name === "home";
@@ -365,10 +402,12 @@ function go(name) {
   if (name === "credits") renderCredits();
   if (name === "quotes") renderQuotes();
   if (name === "quotenew") renderQuoteForm();
+  if (name === "orders") renderOrders();
+  if (name === "ordernew") renderOrderForm();
   if (name === "settings") renderSettings();
 }
 window.go = go;
-$("back").addEventListener("click", () => go(screen === "supplynew" ? "supplies" : screen === "quotenew" ? "quotes" : "home"));
+$("back").addEventListener("click", () => go(screen === "supplynew" ? "supplies" : screen === "quotenew" ? "quotes" : screen === "ordernew" ? "orders" : "home"));
 
 /* ---------- first run ---------- */
 function ensureSetup() {
@@ -1203,7 +1242,7 @@ $("cfg-save").addEventListener("click", () => {
 });
 
 $("export-data").addEventListener("click", () => {
-  const payload = JSON.stringify({ cfg, products, sales, supplies, customers, payments, quotes, exported_at: new Date().toISOString() }, null, 2);
+  const payload = JSON.stringify({ cfg, products, sales, supplies, customers, payments, quotes, orders, exported_at: new Date().toISOString() }, null, 2);
   const blob = new Blob([payload], { type: "application/json" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
