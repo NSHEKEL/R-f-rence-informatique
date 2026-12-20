@@ -119,6 +119,11 @@
         <div class="t">Statistiques</div>
         <div class="s">Rapports &amp; analyses</div>
       </div>
+      <div class="tile" tabindex="0" role="button" onclick="go('supplies')" onkeydown="if(event.key==='Enter'||event.key===' ')go('supplies')">
+        <div class="ico ico-rose">🚚</div>
+        <div class="t">Approvisionnement</div>
+        <div class="s">Entrées de stock</div>
+      </div>
       <div class="tile" tabindex="0" role="button" onclick="go('settings')" onkeydown="if(event.key==='Enter'||event.key===' ')go('settings')">
         <div class="ico ico-teal">⚙️</div>
         <div class="t">Réglages</div>
@@ -161,6 +166,29 @@
       <h2>Meilleurs articles (quantités vendues)</h2>
       <div id="stats-top"></div>
     </div>
+  </section>
+
+  <!-- ================= APPROVISIONNEMENT ================= -->
+  <section id="screen-supplies" class="hidden">
+    <button class="btn btn-primary" id="add-supply" style="margin-bottom:12px">+ Nouvel approvisionnement</button>
+    <div id="supplies-list"></div>
+  </section>
+
+  <!-- ================= NOUVEL APPROVISIONNEMENT ================= -->
+  <section id="screen-supplynew" class="hidden">
+    <div class="card">
+      <label>Fournisseur (facultatif)</label>
+      <input id="sn-supplier" type="text" placeholder="Ex. grossiste du marché">
+    </div>
+    <div id="sn-lines"></div>
+    <button class="btn btn-ghost" id="sn-add-line" style="width:100%;margin-bottom:12px">+ Ajouter un article</button>
+    <div class="card">
+      <div class="total-row">
+        <span class="muted">Total achat</span>
+        <span class="big" id="sn-total">0 F</span>
+      </div>
+    </div>
+    <button class="btn btn-primary" id="sn-validate">Valider — le stock augmente</button>
   </section>
 
   <!-- ================= RÉGLAGES ================= -->
@@ -221,13 +249,16 @@ const data = store.get("data") || {};
 let cfg = data.cfg || store.get("cfg") || null;
 let products = data.products || store.get("products") || [];
 let sales = data.sales || store.get("sales") || [];
+let supplies = data.supplies || [];
 let cart = [];
-let nextIds = data.ids || store.get("ids") || { product: 1, sale: 1 };
+let supplyCart = [];
+let nextIds = data.ids || store.get("ids") || { product: 1, sale: 1, supply: 1 };
+if (!nextIds.supply) nextIds.supply = 1;
 
 function persist() {
   // A single write: a process stop can never leave stock reduced without
   // its sale, which four independent writes allowed.
-  store.set("data", { cfg, products, sales, ids: nextIds });
+  store.set("data", { cfg, products, sales, supplies, ids: nextIds });
 }
 
 /* ---------- helpers ---------- */
@@ -257,13 +288,15 @@ const TITLES = {
   products: "Mes articles",
   sales: "Ventes",
   stats: "Statistiques",
+  supplies: "Approvisionnement",
+  supplynew: "Nouvel approvisionnement",
   settings: "Réglages",
 };
 let screen = "home";
 
 function go(name) {
   screen = name;
-  ["home", "sell", "products", "sales", "stats", "settings"].forEach((s) => $("screen-" + s).classList.toggle("hidden", s !== name));
+  ["home", "sell", "products", "sales", "stats", "supplies", "supplynew", "settings"].forEach((s) => $("screen-" + s).classList.toggle("hidden", s !== name));
   $("back").classList.toggle("hidden", name === "home");
   $("screen-sub").textContent = TITLES[name] || "";
   window.__easygestMobileAtHome = name === "home";
@@ -273,10 +306,12 @@ function go(name) {
   if (name === "sales") renderSales();
   if (name === "sell") renderPick();
   if (name === "stats") renderStats();
+  if (name === "supplies") renderSupplies();
+  if (name === "supplynew") renderSupplyForm();
   if (name === "settings") renderSettings();
 }
 window.go = go;
-$("back").addEventListener("click", () => go("home"));
+$("back").addEventListener("click", () => go(screen === "supplynew" ? "supplies" : "home"));
 
 /* ---------- first run ---------- */
 function ensureSetup() {
@@ -555,6 +590,151 @@ window.cancelSale = function (id) {
   toast("Vente annulée, stock remis");
 };
 
+/* ---------- supplies (approvisionnement) ---------- */
+function renderSupplies() {
+  $("supplies-list").innerHTML = supplies.length === 0
+    ? `<div class="empty">Aucune entrée de stock. Enregistre le premier réassort avec le bouton ci-dessus.</div>`
+    : supplies.slice(0, 100).map((s) => {
+        const d = new Date(s.ts);
+        const when = d.toLocaleDateString("fr-FR") + " " + d.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" });
+        return `
+        <div class="product" onclick="openSupply(${s.id})">
+          <div class="grow">
+            <div class="pname">Entrée n°${s.id}${s.supplier ? " — " + esc(s.supplier) : ""}</div>
+            <div class="pmeta">${when} · ${s.lines.reduce((sum, l) => sum + l.qty, 0)} pièce(s)${s.cancelled ? ' · <span class="stock-low">Annulée</span>' : ""}</div>
+          </div>
+          <span class="price">${fmt(s.total)}</span>
+        </div>`;
+      }).join("");
+}
+
+$("add-supply").addEventListener("click", () => {
+  supplyCart = [];
+  $("sn-supplier").value = "";
+  go("supplynew");
+});
+
+$("sn-add-line").addEventListener("click", () => {
+  if (products.length === 0) { toast("Crée d'abord un article dans Mes articles"); return; }
+  openModal(`
+    <h2>Quel article ?</h2>
+    ${products.map((p) => `
+      <div class="product" onclick="pickSupplyProduct(${p.id})">
+        <div class="grow">
+          <div class="pname">${esc(p.name)}</div>
+          <div class="pmeta">Stock actuel : ${p.stock}</div>
+        </div>
+      </div>`).join("")}
+  `);
+});
+
+window.pickSupplyProduct = function (id) {
+  const p = products.find((x) => x.id === id);
+  if (!p) return;
+  const existing = supplyCart.find((l) => l.product_id === id);
+  if (existing) { toast("Déjà dans la liste — ajuste la quantité"); closeModal(); return; }
+  supplyCart.push({ product_id: id, qty: 1, cost: 0 });
+  closeModal();
+  renderSupplyForm();
+};
+
+function renderSupplyForm() {
+  if (supplyCart.length === 0) {
+    $("sn-lines").innerHTML = `<div class="empty">Ajoute les articles reçus.</div>`;
+  } else {
+    $("sn-lines").innerHTML = supplyCart.map((l, i) => {
+      const p = products.find((x) => x.id === l.product_id);
+      if (!p) return "";
+      return `
+      <div class="card">
+        <div class="row" style="margin-bottom:6px">
+          <div class="grow pname">${esc(p.name)}</div>
+          <button class="btn btn-danger btn-small" onclick="dropSupplyLine(${i})">Retirer</button>
+        </div>
+        <div class="row">
+          <div class="grow">
+            <label style="margin-top:0">Quantité reçue</label>
+            <input type="number" min="1" inputmode="numeric" value="${l.qty}" onchange="setSupplyLine(${i},'qty',this.value)">
+          </div>
+          <div class="grow">
+            <label style="margin-top:0">Prix d'achat / pièce (F)</label>
+            <input type="number" min="0" inputmode="numeric" value="${l.cost || ""}" placeholder="0" onchange="setSupplyLine(${i},'cost',this.value)">
+          </div>
+        </div>
+      </div>`;
+    }).join("");
+  }
+  $("sn-total").textContent = fmt(supplyCart.reduce((sum, l) => sum + (l.cost || 0) * l.qty, 0));
+}
+
+window.setSupplyLine = function (i, field, value) {
+  const line = supplyCart[i];
+  if (!line) return;
+  const n = Math.max(field === "qty" ? 1 : 0, Math.round(Number(value) || 0));
+  line[field] = n;
+  renderSupplyForm();
+};
+
+window.dropSupplyLine = function (i) {
+  supplyCart.splice(i, 1);
+  renderSupplyForm();
+};
+
+$("sn-validate").addEventListener("click", () => {
+  const lines = supplyCart.filter((l) => products.some((p) => p.id === l.product_id) && l.qty > 0);
+  if (lines.length === 0) { toast("Ajoute au moins un article"); return; }
+  const entry = {
+    id: nextIds.supply++,
+    ts: Date.now(),
+    supplier: $("sn-supplier").value.trim(),
+    lines: lines.map((l) => {
+      const p = products.find((x) => x.id === l.product_id);
+      return { product_id: l.product_id, name: p.name, qty: l.qty, cost: l.cost || 0 };
+    }),
+    total: lines.reduce((sum, l) => sum + (l.cost || 0) * l.qty, 0),
+    cancelled: false,
+  };
+  lines.forEach((l) => {
+    const p = products.find((x) => x.id === l.product_id);
+    p.stock += l.qty;
+  });
+  supplies.unshift(entry);
+  supplyCart = [];
+  persist();
+  renderPick();
+  toast("Stock mis à jour — entrée n°" + entry.id);
+  go("supplies");
+});
+
+window.openSupply = function (id) {
+  const s = supplies.find((x) => x.id === id);
+  if (!s) return;
+  const d = new Date(s.ts);
+  openModal(`
+    <h2>Entrée n°${s.id}</h2>
+    <p class="muted" style="margin-bottom:8px">${d.toLocaleDateString("fr-FR")} ${d.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" })}${s.supplier ? " — " + esc(s.supplier) : ""}</p>
+    ${s.lines.map((l) => `<div class="sale-line row"><div class="grow pname">${esc(l.name)} × ${l.qty}</div><b>${fmt(l.cost * l.qty)}</b></div>`).join("")}
+    <div class="total-row" style="margin-top:12px"><span class="muted">Total achat</span><span class="big">${fmt(s.total)}</span></div>
+    ${!s.cancelled ? `<button class="btn btn-danger" style="width:100%;margin-top:12px" onclick="cancelSupply(${s.id})">Annuler l'entrée (retire le stock)</button>` : `<p class="stock-low" style="margin-top:10px">Entrée annulée — le stock a été retiré.</p>`}
+  `);
+};
+
+window.cancelSupply = function (id) {
+  const s = supplies.find((x) => x.id === id);
+  if (!s || s.cancelled) return;
+  if (!confirm("Annuler cette entrée ? Les quantités sont retirées du stock.")) return;
+  s.cancelled = true;
+  s.lines.forEach((l) => {
+    const p = products.find((x) => x.id === l.product_id);
+    if (p) p.stock = Math.max(0, p.stock - l.qty);
+  });
+  persist();
+  closeModal();
+  renderSupplies();
+  renderPick();
+  toast("Entrée annulée, stock retiré");
+};
+
 /* ---------- statistics ---------- */
 function renderStats() {
   const valid = sales.filter((s) => !s.cancelled);
@@ -603,7 +783,7 @@ $("cfg-save").addEventListener("click", () => {
 });
 
 $("export-data").addEventListener("click", () => {
-  const payload = JSON.stringify({ cfg, products, sales, exported_at: new Date().toISOString() }, null, 2);
+  const payload = JSON.stringify({ cfg, products, sales, supplies, exported_at: new Date().toISOString() }, null, 2);
   const blob = new Blob([payload], { type: "application/json" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
