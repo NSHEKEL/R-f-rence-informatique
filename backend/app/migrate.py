@@ -43,6 +43,7 @@ COLUMNS: dict[str, dict[str, str]] = {
         "photo": "TEXT DEFAULT ''",
         "notification_kinds": "VARCHAR DEFAULT ''",
         "last_activity_at": "TIMESTAMP",
+        "last_action_at": "TIMESTAMP",
         "logged_out_at": "TIMESTAMP",
     },
     "notifications": {

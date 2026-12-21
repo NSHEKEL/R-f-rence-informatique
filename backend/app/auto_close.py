@@ -28,8 +28,8 @@ def _due(session, user, now, zone):
         return False
     if user.logged_out_at is not None and (user.last_activity_at is None or _utc(user.logged_out_at) >= _utc(user.last_activity_at)):
         return True
-    last_activity = max(_utc(session.opened_at), _utc(user.last_activity_at or session.opened_at))
-    return now - last_activity >= timedelta(minutes=30)
+    last_action = max(_utc(session.opened_at), _utc(user.last_action_at or session.opened_at))
+    return now - last_action >= timedelta(minutes=30)
 
 
 def _pending(db, session):
