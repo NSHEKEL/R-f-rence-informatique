@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 
 from ..database import get_db
 from .. import remote_sales
-from ..models import Expense, Product, Sale, SaleReturn, User
+from ..models import Expense, Product, Sale, SaleReturn, User, MirrorExpenseDeletion
 from ..permissions import require_permission
 from ..profits import unit_cost
 from ..payment_totals import payment_method
@@ -188,6 +188,9 @@ def delete_expense(
     expense = db.query(Expense).get(expense_id)
     if not expense:
         raise HTTPException(status_code=404, detail="Dépense introuvable")
+    # The central copy is a forward-only feed: without this tombstone the
+    # expense would stay visible on the phones forever.
+    db.add(MirrorExpenseDeletion(remote_id=expense.id))
     db.delete(expense)
     db.commit()
     remote_sales.schedule()

@@ -628,6 +628,18 @@ class Expense(Base):
 
     created_by = relationship("User")
 
+class MirrorExpenseDeletion(Base):
+    """Tombstone of an expense deleted on this server: carried to the central
+    copy so the phone stops showing what the shop erased, then discarded once
+    the central acknowledges."""
+
+    __tablename__ = "mirror_expense_deletions"
+
+    id = Column(Integer, primary_key=True, index=True)
+    remote_id = Column(Integer, nullable=False, index=True)
+    created = Column(DateTime, default=utcnow)
+
+
 
 class InventorySession(Base):
     __tablename__ = "inventory_sessions"

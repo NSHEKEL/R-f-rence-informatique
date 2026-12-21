@@ -416,6 +416,7 @@ class MirrorRequest(BaseModel):
     offline_exclusions: list[MirrorExclusionIn] = Field(default_factory=list, max_length=200)
     returns: list[MirrorReturnIn] = []
     expenses: list[MirrorExpenseIn] = []
+    expense_deletions: list[int] = []
     support_requests: list[MirrorSupportRequestIn] = []
     cash_balances: Optional[MirrorCashBalancesIn] = None
     # Magasin identity self-declared by the shop (its own company settings).
