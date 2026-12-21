@@ -14,7 +14,7 @@ from jose import JWTError, jwt
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
-from . import auto_close, backup, clients, failover, history, licensing, network as shop_network, remote_sales
+from . import auto_close, backup, clients, failover, history, licensing, network as shop_network, printshare, remote_sales
 from .auth import ALGORITHM, SECRET_KEY, get_current_user, require_admin
 from . import lifetime
 from .database import SessionLocal, engine, get_db
@@ -107,6 +107,7 @@ app.include_router(sales.router, dependencies=feature("ventes"))
 # Settings and permissions answer before the menu is even drawn (logo, rights
 # of the signed-in user): the plan gates their screens, never their reading.
 app.include_router(settings.router)
+app.include_router(printshare.router)
 app.include_router(fne.router)
 app.include_router(users.router, dependencies=feature("gestion_utilisateurs"))
 app.include_router(notifications.router)

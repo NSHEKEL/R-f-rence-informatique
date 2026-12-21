@@ -1034,6 +1034,7 @@ window.cancelSale = function (id) {
   });
   const order = orders.find((o) => o.sale_id === id && o.status === "delivered");
   if (order) {
+    if (!s.deposit_applied && order.deposit) s.deposit_applied = order.deposit;
     order.status = "open";
     delete order.sale_id;
     // L'acompte a été restitué au client dans le remboursement : la commande
@@ -1497,7 +1498,7 @@ function renderOrders() {
     ? `<div class="empty">Aucune commande. Enregistre les commandes des clients — le stock n'est touché qu'à la livraison.</div>`
     : orders.map((o) => {
         const d = new Date(o.ts);
-        const rest = o.total - (o.deposit || 0);
+        const rest = o.total - (o.deposit_credit != null ? o.deposit_credit : (o.deposit || 0));
         const status = o.status === "delivered" ? ' · <span class="muted">livrée</span>' : o.status === "cancelled" ? ' · <span class="stock-low">annulée</span>' : "";
         return `
         <div class="product" onclick="openOrder(${o.id})">
