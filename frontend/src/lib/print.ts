@@ -10,6 +10,7 @@ import { barcodeDataUrl } from "./barcode";
 import { cacheRead } from "./offline";
 import { ticketLines } from "./ticketText";
 import { commercialMarkup, printFont, printNumber } from "./printStyle";
+import { cachedDirectory, parseRemotePrinter, submitRemoteJob } from "./printShare";
 
 const PAGE_STYLE_ID = "receipt-page-style";
 const PRINT_ROOT_ID = "receipt-print-root";
@@ -490,6 +491,31 @@ export async function printReceipt(
       copy.classList.add("receipt-copy");
       root.appendChild(copy);
       extras.push(copy);
+    }
+  }
+  // Remote shared printer: the ticket travels to the owning workstation,
+  // which renders and prints it with its own drivers — no local spooler
+  // involved, no browser dialog, and the outcome is followed honestly.
+  if (thermal && root && printer) {
+    const remote = parseRemotePrinter(printer, cachedDirectory());
+    if (remote) {
+      extras.forEach((copy) => copy.remove());
+      extras.length = 0;
+      const jobId = `ticket-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+      const result = await submitRemoteJob(remote, jobId, {
+        lines: ticketLines(root, format, config),
+        cut: config.cut_paper,
+        kick,
+        copies,
+        line_spacing: Math.round(printNumber(config.line_height, 1.35, 1, 2) * 24),
+      });
+      if (result.state === "done") return kick.length > 0;
+      if (result.state === "uncertain") {
+        // Never reprinted automatically, never reported as a clean failure:
+        // the cashier must look at the paper first.
+        throw new Error(result.message);
+      }
+      return failed(result.message);
     }
   }
   const direct = desktopTicket();

@@ -128,6 +128,7 @@ class CompanySettings(Base):
     drive_last_file_id = Column(String, default="", nullable=False)
     drive_account_email = Column(String, default="", nullable=False)
     network_restrict_workstations = Column(Boolean, default=False, nullable=False)
+    printshare_key = Column(String(96), default="", nullable=False)
     failover_locked = Column(Boolean, default=False, nullable=False)
     failover_new_server = Column(String, default="")
     failover_token_hash = Column(String, default="")

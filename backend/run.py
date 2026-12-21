@@ -189,6 +189,12 @@ def _start_backend(preferred: int, reuse: bool = True) -> tuple[int, bool]:
         return preferred, False
     port = _free_port(preferred)
     threading.Thread(target=_serve, args=(port,), daemon=True).start()
+    try:
+        # The printer-sharing announcements publish this actual port — the
+        # preferred one may have been occupied by another program.
+        (data_dir() / "runtime.port").write_text(str(port), encoding="ascii")
+    except OSError:
+        pass
     return port, True
 
 

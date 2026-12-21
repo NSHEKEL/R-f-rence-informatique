@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { startShareLoop } from "../lib/printShare";
 import { canOpenTreasury } from "../lib/treasury";
 import { Outlet, useLocation, useNavigate } from "react-router-dom";
 import { canOpenSettings } from "../lib/settingsAccess";
@@ -362,6 +363,9 @@ export default function Layout() {
     window.addEventListener("ri_ui_scale_change", onChange);
     return () => window.removeEventListener("ri_ui_scale_change", onChange);
   }, []);
+  // This workstation publishes its shared printers to the shop directory
+  // for as long as the app is open — no user action needed after setup.
+  useEffect(() => { startShareLoop(); }, []);
   const [collapsed, setCollapsed] = useState(
     () => localStorage.getItem(COLLAPSED_KEY) === "1"
   );
