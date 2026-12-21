@@ -150,7 +150,7 @@
         <div class="t">Inventaire</div>
         <div class="s">Compter &amp; corriger le stock</div>
       </div>
-      <div class="tile" tabindex="0" role="button" onclick="go('till')" onkeydown="if(event.key==='Enter'||event.key===' ')go('till')">
+      <div class="tile" tabindex="0" role="button" onclick="go('till')" onkeydown="if(event.key==='Enter'||event.key===' ')go('till')" data-owner-only>
         <div class="ico ico-teal">💵</div>
         <div class="t">Caisse</div>
         <div class="s">Ouvrir &amp; fermer la journée</div>
@@ -577,6 +577,18 @@ function sameMonth(a, b) {
 }
 
 function renderHome() {
+  if (!isOwner()) {
+    // Le vendeur voit la navigation, pas les chiffres de la boutique.
+    ["perf-today", "perf-today-count", "perf-month", "perf-month-count", "perf-record", "perf-record-count"].forEach((id) => {
+      const el = $(id);
+      if (el) el.textContent = "—";
+    });
+    const perf = document.querySelector("#screen-home .perf");
+    if (perf) perf.style.opacity = "0.45";
+    return;
+  }
+  const perfBlock = document.querySelector("#screen-home .perf");
+  if (perfBlock) perfBlock.style.opacity = "";
   const now = Date.now();
   const valid = sales.filter((s) => !s.cancelled);
   const today = valid.filter((s) => sameDay(s.ts, now));
@@ -1006,10 +1018,16 @@ window.cancelSale = function (id) {
   const s = sales.find((x) => x.id === id);
   if (!s || s.cancelled) return;
   const repaid = salePayments(id) + (s.paid || 0);
+  const collected = s.customer_id ? repaid : s.total;
   let warn = "Annuler cette vente ? Les quantités reviennent en stock.";
-  if (repaid > 0) warn += " Le client avait déjà versé " + fmt(repaid) + " sur cette vente — pense à les lui restituer.";
+  if (collected > 0) warn += " " + fmt(collected) + " encaissés seront comptés comme restitués au client (sortie de caisse).";
   if (!confirm(warn)) return;
   s.cancelled = true;
+  if (collected > 0) {
+    // Remboursement = paiement négatif : la sortie de caisse est tracée et
+    // l'argent encaissé dans une journée précédente ne gonfle plus l'attendu.
+    payments.push({ id: nextIds.payment++, ts: Date.now(), sale_id: id, customer_id: s.customer_id || null, amount: -collected });
+  }
   s.lines.forEach((l) => {
     const p = products.find((x) => x.id === l.product_id);
     if (p) p.stock += l.units || l.qty;
@@ -1164,6 +1182,7 @@ window.openSupply = function (id) {
 };
 
 window.cancelSupply = function (id) {
+  if (!isOwner()) { toast("Réservé au patron"); return; }
   const s = supplies.find((x) => x.id === id);
   if (!s || s.cancelled) return;
   const short = s.lines.find((l) => {
@@ -1457,6 +1476,7 @@ window.convertQuote = function (id) {
 };
 
 window.cancelQuote = function (id) {
+  if (!isOwner()) { toast("Réservé au patron"); return; }
   const q = quotes.find((x) => x.id === id);
   if (!q || q.status !== "open") return;
   if (!confirm("Annuler ce document ?")) return;
@@ -1671,6 +1691,7 @@ window.deliverOrder = function (id) {
 };
 
 window.cancelOrder = function (id) {
+  if (!isOwner()) { toast("Réservé au patron"); return; }
   const o = orders.find((x) => x.id === id);
   if (!o || o.status !== "open") return;
   const warn = "Annuler cette commande ?" + (o.deposit > 0 ? " L'acompte de " + fmt(o.deposit) + " doit être restitué au client." : "");
@@ -1813,11 +1834,18 @@ $("inv-validate").addEventListener("click", () => {
 
 /* ---------- caisse : ouverture et fermeture de journée ---------- */
 function tillCashSince(ts) {
-  const cashSales = sales.filter((s) => !s.cancelled && !s.customer_id && s.ts >= ts).reduce((sum, s) => sum + s.total, 0);
-  const creditPaid = sales.filter((s) => !s.cancelled && s.customer_id && s.ts >= ts).reduce((sum, s) => sum + (s.paid || 0), 0);
+  // Acompte des commandes livrées : encaissé à la commande, il ne doit pas
+  // être compté une seconde fois dans le paid de la vente de livraison.
+  const depositBySale = {};
+  orders.forEach((o) => {
+    if (o.sale_id && o.deposit) depositBySale[o.sale_id] = o.deposit;
+  });
+  const cashSales = sales.filter((s) => !s.cancelled && !s.customer_id && s.ts >= ts).reduce((sum, s) => sum + s.total - (depositBySale[s.id] || 0), 0);
+  const creditPaid = sales.filter((s) => !s.cancelled && s.customer_id && s.ts >= ts).reduce((sum, s) => sum + Math.max(0, (s.paid || 0) - (depositBySale[s.id] || 0)), 0);
   const repaid = payments.filter((p) => p.ts >= ts).reduce((sum, p) => sum + p.amount, 0);
+  const deposits = orders.filter((o) => !o.cancelled && o.deposit && o.ts >= ts).reduce((sum, o) => sum + o.deposit, 0);
   const spent = expenses.filter((e) => e.ts >= ts).reduce((sum, e) => sum + e.amount, 0);
-  return { inCash: cashSales + creditPaid + repaid, out: spent, cashSales, creditPaid, repaid };
+  return { inCash: cashSales + creditPaid + repaid + deposits, out: spent, cashSales, creditPaid, repaid };
 }
 
 function renderTill() {
@@ -1904,7 +1932,7 @@ function applyPermissions() {
   document.querySelectorAll("[data-owner-only]").forEach((el) => {
     el.style.display = hide ? "none" : "";
   });
-  if (hide && ["stats", "treasury", "teamscreen", "settings", "inventory"].includes(screen)) go("home");
+  if (hide && ["stats", "treasury", "teamscreen", "settings", "inventory", "till"].includes(screen)) go("home");
 }
 
 function renderTeam() {
@@ -1935,14 +1963,38 @@ $("add-user").addEventListener("click", () => {
   `);
 });
 
+function pinHash(pin) {
+  return bcrypt.hashSync(pin, 8);
+}
+
+function pinMatches(pin, u) {
+  // Les PIN sont hachés en bcrypt ; les fiches écrites avant cette protection
+  // comparent encore en clair une fois, puis sont hachées au passage.
+  if (u.pin && u.pin.startsWith("$2")) {
+    try { return bcrypt.compareSync(pin, u.pin); } catch (e) { return false; }
+  }
+  if (pin === u.pin) {
+    u.pin = pinHash(pin);
+    persist(true);
+    return true;
+  }
+  return false;
+}
+
 window.saveUser = function () {
   const name = $("us-name").value.trim();
   const pin = $("us-pin").value.trim();
-  const role = $("us-role").value;
+  let role = $("us-role").value;
   if (!name) { toast("Écris le nom"); return; }
   if (pin.length < 4) { toast("PIN d'au moins 4 chiffres"); return; }
   if (team.some((u) => u.name.toLowerCase() === name.toLowerCase())) { toast("Ce nom est déjà pris"); return; }
-  const user = { id: nextIds.user++, name, pin, role };
+  // Le premier compte est forcément un patron : sinon plus personne ne
+  // pourrait administrer la boutique.
+  if (team.length === 0 && role !== "owner") {
+    role = "owner";
+    toast("Le premier compte est le patron — ajoute les vendeurs ensuite");
+  }
+  const user = { id: nextIds.user++, name, pin: pinHash(pin), role };
   team.push(user);
   if (!currentUser) currentUser = user;
   persist();
@@ -1969,7 +2021,7 @@ window.changePin = function (id) {
   const pin = $("us-newpin").value.trim();
   if (!u || !pin) { toast("Écris le nouveau PIN"); return; }
   if (pin.length < 4) { toast("PIN d'au moins 4 chiffres"); return; }
-  u.pin = pin;
+  u.pin = pinHash(pin);
   persist();
   closeModal();
   toast("PIN changé");
@@ -1983,6 +2035,12 @@ window.removeUser = function (id) {
   persist();
   closeModal();
   renderTeam();
+  if (currentUser && currentUser.id === id) {
+    currentUser = null;
+    cart = [];
+    renderCartBar();
+    lockIfNeeded();
+  }
   toast("Utilisateur retiré");
 };
 
@@ -1998,13 +2056,21 @@ function refreshUserChip() {
   }
 }
 
+function setAppHidden(hidden) {
+  document.querySelectorAll("header, main, .cartbar").forEach((el) => {
+    el.style.visibility = hidden ? "hidden" : "";
+  });
+}
+
 function lockIfNeeded() {
   refreshUserChip();
   if (team.length === 0 || currentUser) {
     $("lockscreen").classList.add("hidden");
+    setAppHidden(false);
     applyPermissions();
     return;
   }
+  setAppHidden(true);
   $("lock-shop").textContent = cfg && cfg.name ? cfg.name : "Boutique";
   $("lock-users").innerHTML = team.map((u) => `
     <button class="btn" style="width:100%;margin-bottom:10px;background:#fff;font-size:1.1rem;padding:14px" onclick="askPin(${u.id})">${esc(u.name)}</button>
@@ -2027,16 +2093,32 @@ window.askPin = function (id) {
   setTimeout(() => input.focus(), 100);
 };
 
+const pinAttempts = {};
+
 window.tryPin = function (id) {
   const u = team.find((x) => x.id === id);
   const input = $("lock-pin");
   if (!u || !input) return;
-  if (input.value.trim() !== u.pin) {
-    input.value = "";
-    input.style.borderColor = "#dc2626";
-    toast("PIN incorrect");
+  const tries = pinAttempts[id] || { count: 0, until: 0 };
+  if (Date.now() < tries.until) {
+    toast("Trop d'essais — patiente " + Math.ceil((tries.until - Date.now()) / 1000) + " s");
     return;
   }
+  if (!pinMatches(input.value.trim(), u)) {
+    tries.count += 1;
+    if (tries.count >= 3) {
+      tries.until = Date.now() + 30000;
+      tries.count = 0;
+      toast("3 essais faux — recommence dans 30 secondes");
+    } else {
+      toast("PIN incorrect");
+    }
+    pinAttempts[id] = tries;
+    input.value = "";
+    input.style.borderColor = "#dc2626";
+    return;
+  }
+  delete pinAttempts[id];
   currentUser = u;
   $("lockscreen").classList.add("hidden");
   applyPermissions();
