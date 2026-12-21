@@ -438,20 +438,27 @@ class Announcement(BaseModel):
 def announce(payload: Announcement, request: Request, _: bool = Depends(_guard_job)):
     import json
     import ipaddress
-    ip = request.client.host if request.client else ""
+    # The source address the server observes is the one other postes can
+    # reach the announcer through — it cannot be spoofed into redirecting
+    # receipts elsewhere, and it is always on the network the shop uses.
+    # The self-reported address only fills the loopback case: the server's
+    # own window announces from 127.0.0.1.
+    seen = request.client.host if request.client else ""
+    ip = ""
     try:
-        candidate = ipaddress.ip_address(payload.ip) if payload.ip else None
+        if seen and not ipaddress.ip_address(seen).is_loopback:
+            ip = seen
     except ValueError:
-        candidate = None
-    if candidate and not candidate.is_loopback:
-        ip = str(candidate)
+        pass
     if not ip:
-        raise HTTPException(status_code=400, detail="Poste introuvable.")
-    try:
-        if ipaddress.ip_address(ip).is_loopback:
-            raise HTTPException(status_code=400, detail="Le poste doit annoncer son adresse du réseau local, pas 127.0.0.1.")
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Adresse du poste illisible.")
+        try:
+            candidate = ipaddress.ip_address(payload.ip) if payload.ip else None
+        except ValueError:
+            candidate = None
+        if candidate and not candidate.is_loopback:
+            ip = str(candidate)
+    if not ip:
+        raise HTTPException(status_code=400, detail="Le poste doit joindre le serveur par son adresse du réseau local (pas 127.0.0.1).")
     # The announcer decides which of its printers are shared — the directory
     # only sanitizes and stores what the key-authenticated workstation declares.
     printers = []
@@ -460,6 +467,13 @@ def announce(payload: Announcement, request: Request, _: bool = Depends(_guard_j
         if name:
             printers.append({"name": name, "kind": str(entry.get("kind", ""))[:60]})
     with LOCK, _db() as conn:
+        # A workstation keeps exactly one row: when its address changes
+        # (new DHCP lease, other network card), the former address must not
+        # keep receiving print jobs.
+        conn.execute(
+            "DELETE FROM directory WHERE ip != ? AND (station = ? OR (hostname != '' AND hostname = ?))",
+            (ip, payload.station, payload.hostname),
+        )
         conn.execute(
             "INSERT OR REPLACE INTO directory (ip, station, hostname, port, printers, updated) VALUES (?, ?, ?, ?, ?, ?)",
             (ip, payload.station, payload.hostname, payload.port, json.dumps(printers), time.time()),

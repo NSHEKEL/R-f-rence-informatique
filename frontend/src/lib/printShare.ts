@@ -10,6 +10,22 @@
 import axios from "axios";
 import api, { localApi, localBaseUrl, getServerUrl } from "../api/client";
 
+/** After a server takeover the configured address keeps answering but locked:
+ * ask once where the new principal lives and repoint — same rule the main
+ * client follows, applied to the interception-free sharing calls. */
+async function followServerMove(): Promise<void> {
+  try {
+    const base = getServerUrl() || window.location.origin;
+    const probe = await axios.get<{ moved: boolean; new_server: string }>(`${base}/api/network/failover/moved`, { timeout: 4000 });
+    if (probe.data?.moved && probe.data.new_server) {
+      const { setServerUrl } = await import("../api/client");
+      setServerUrl(probe.data.new_server);
+    }
+  } catch {
+    /* pas de bascule connue */
+  }
+}
+
 /** Calls to the shop server that must never trigger the global logout handler:
  * a missing pairing key is a normal state here, not an expired session. */
 function serverDirect() {
@@ -146,6 +162,7 @@ export async function announceNow(): Promise<boolean> {
     );
     return true;
   } catch {
+    await followServerMove();
     return false;
   }
 }
@@ -286,6 +303,10 @@ export function startShareLoop(): void {
   loopStarted = true;
   const tick = () => {
     if (shareConfigured()) {
+      // Even a poste sharing nothing must follow a server takeover:
+      // the locked former server still answers directory reads, so without
+      // this probe the poste would keep its stale printer list forever.
+      void followServerMove();
       void announceNow();
       // The print path reads the cached copy: keep it fresh while the app
       // runs so a printer that moves or appears is reachable within minutes.
