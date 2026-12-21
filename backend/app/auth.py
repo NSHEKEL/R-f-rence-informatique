@@ -4,7 +4,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from fastapi import Depends, HTTPException, status
+from fastapi import Request, Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
 import bcrypt
 from jose import JWTError, jwt
@@ -87,7 +87,7 @@ def record_activity(db: Session, user: User, now=None):
 
 
 def get_current_user(
-    token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)
+    request: Request, token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)
 ) -> User:
     credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
@@ -111,6 +111,16 @@ def get_current_user(
     if not user.is_active:
         raise HTTPException(status_code=403, detail="Compte désactivé")
     record_activity(db, user)
+    # Seuls les actes (vente, saisie, réglage) prouvent qu'un humain travaille :
+    # les lectures automatiques de l'application ouverte ne doivent pas empêcher
+    # la fermeture automatique de caisse du soir.
+    if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        since = now - timedelta(minutes=1)
+        db.execute(update(User).where(User.id == user.id, or_(
+            User.last_action_at.is_(None), User.last_action_at <= since,
+        )).values(last_action_at=now).execution_options(synchronize_session=False))
+        db.commit()
     return user
 
 
