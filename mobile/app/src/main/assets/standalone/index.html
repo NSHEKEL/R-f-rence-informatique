@@ -1697,9 +1697,12 @@ window.cancelOrder = function (id) {
   if (!isOwner()) { toast("Réservé au patron"); return; }
   const o = orders.find((x) => x.id === id);
   if (!o || o.status !== "open") return;
-  const warn = "Annuler cette commande ?" + (o.deposit > 0 ? " L'acompte de " + fmt(o.deposit) + " doit être restitué au client." : "");
+  const warn = "Annuler cette commande ?" + (o.deposit > 0 ? " L'acompte de " + fmt(o.deposit) + " sera compté comme restitué au client (sortie de caisse)." : "");
   if (!confirm(warn)) return;
   o.status = "cancelled";
+  if (o.deposit > 0) {
+    payments.push({ id: nextIds.payment++, ts: Date.now(), sale_id: null, customer_id: o.customer_id || null, amount: -o.deposit });
+  }
   persist();
   closeModal();
   renderOrders();
@@ -1843,10 +1846,12 @@ function tillCashSince(ts) {
   orders.forEach((o) => {
     if (o.sale_id && o.deposit) depositBySale[o.sale_id] = o.deposit;
   });
-  const cashSales = sales.filter((s) => !s.cancelled && !s.customer_id && s.ts >= ts).reduce((sum, s) => sum + s.total - (depositBySale[s.id] || 0), 0);
-  const creditPaid = sales.filter((s) => !s.cancelled && s.customer_id && s.ts >= ts).reduce((sum, s) => sum + Math.max(0, (s.paid || 0) - (depositBySale[s.id] || 0)), 0);
+  // Les ventes annulées comptent aussi : l'argent encaissé est bien entré en
+  // caisse, et sa restitution est déjà tracée par le paiement négatif.
+  const cashSales = sales.filter((s) => !s.customer_id && s.ts >= ts).reduce((sum, s) => sum + s.total - (depositBySale[s.id] || 0), 0);
+  const creditPaid = sales.filter((s) => s.customer_id && s.ts >= ts).reduce((sum, s) => sum + Math.max(0, (s.paid || 0) - (depositBySale[s.id] || 0)), 0);
   const repaid = payments.filter((p) => p.ts >= ts).reduce((sum, p) => sum + p.amount, 0);
-  const deposits = orders.filter((o) => !o.cancelled && o.deposit && o.ts >= ts).reduce((sum, o) => sum + o.deposit, 0);
+  const deposits = orders.filter((o) => o.deposit && o.ts >= ts).reduce((sum, o) => sum + o.deposit, 0);
   const spent = expenses.filter((e) => e.ts >= ts).reduce((sum, e) => sum + e.amount, 0);
   return { inCash: cashSales + creditPaid + repaid + deposits, out: spent, cashSales, creditPaid, repaid };
 }
