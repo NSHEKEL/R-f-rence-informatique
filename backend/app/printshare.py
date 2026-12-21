@@ -130,12 +130,27 @@ def _from_this_window(request: Request) -> bool:
     return bool(request.client and request.client.host in {"127.0.0.1", "::1"})
 
 
+def _shop_key() -> str:
+    """The shop-wide key, kept in the main database on the server."""
+    try:
+        from .database import SessionLocal
+        with SessionLocal() as db:
+            settings = db.query(CompanySettings).first()
+            return getattr(settings, "printshare_key", "") or "" if settings else ""
+    except Exception:
+        return ""
+
+
 def _key_ok(request: Request) -> bool:
-    expected = local_key()
-    if not expected:
-        return False
     offered = request.headers.get("x-printshare-key", "")
-    return bool(offered) and hmac.compare_digest(offered, expected)
+    if not offered:
+        return False
+    # Either this workstation's own copy or the shop key itself — a headless
+    # server has no local pairing step, yet must recognize paired postes.
+    for expected in {local_key(), _shop_key()} - {""}:
+        if hmac.compare_digest(offered, expected):
+            return True
+    return False
 
 
 def _guard_read(request: Request):
@@ -191,8 +206,9 @@ def printers(_: bool = Depends(_guard_read)):
             port = int(written)
     except OSError:
         pass
+    from .network import lan_ips
     return {"printers": devices, "key_configured": bool(local_key()),
-            "hostname": socket.gethostname(), "port": port}
+            "hostname": socket.gethostname(), "port": port, "lan_ips": lan_ips()}
 
 
 class ShareConfig(BaseModel):
@@ -413,14 +429,29 @@ class Announcement(BaseModel):
     hostname: str = Field(default="", max_length=255)
     port: int = Field(default=8000, ge=1, le=65535)
     printers: list[dict] = Field(default_factory=list, max_length=40)
+    # Self-reported LAN address: the server's own window announces from
+    # loopback, which would otherwise send every poste back to itself.
+    ip: str = Field(default="", max_length=45)
 
 
 @router.post("/announce")
 def announce(payload: Announcement, request: Request, _: bool = Depends(_guard_job)):
     import json
+    import ipaddress
     ip = request.client.host if request.client else ""
+    try:
+        candidate = ipaddress.ip_address(payload.ip) if payload.ip else None
+    except ValueError:
+        candidate = None
+    if candidate and not candidate.is_loopback:
+        ip = str(candidate)
     if not ip:
         raise HTTPException(status_code=400, detail="Poste introuvable.")
+    try:
+        if ipaddress.ip_address(ip).is_loopback:
+            raise HTTPException(status_code=400, detail="Le poste doit annoncer son adresse du réseau local, pas 127.0.0.1.")
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Adresse du poste illisible.")
     # The announcer decides which of its printers are shared — the directory
     # only sanitizes and stores what the key-authenticated workstation declares.
     printers = []

@@ -8,7 +8,16 @@
  * keeps working while the server is off, using the last directory seen.
  */
 import axios from "axios";
-import api, { localApi, localBaseUrl } from "../api/client";
+import api, { localApi, localBaseUrl, getServerUrl } from "../api/client";
+
+/** Calls to the shop server that must never trigger the global logout handler:
+ * a missing pairing key is a normal state here, not an expired session. */
+function serverDirect() {
+  const client = axios.create({ baseURL: `${getServerUrl()}/api`, timeout: 8000 });
+  const token = localStorage.getItem("ri_token");
+  if (token) client.defaults.headers.common.Authorization = `Bearer ${token}`;
+  return client;
+}
 
 export interface SharedPrinterInfo {
   name: string;
@@ -100,7 +109,7 @@ export function shareConfigured(): boolean {
 }
 
 /** This workstation's printers with their live share state (local service). */
-export async function localSharedPrinters(): Promise<{ printers: SharedPrinterInfo[]; key_configured: boolean; hostname?: string; port?: number }> {
+export async function localSharedPrinters(): Promise<{ printers: SharedPrinterInfo[]; key_configured: boolean; hostname?: string; port?: number; lan_ips?: string[] }> {
   const { data } = await localApi.get("/printshare/printers");
   return data;
 }
@@ -123,11 +132,13 @@ export async function announceNow(): Promise<boolean> {
     const shared = local.printers.filter((printer) => printer.shared);
     if (shared.length === 0) return false;
     const port = local.port || Number(new URL(localBaseUrl()).port) || 8000;
-    await api.post(
+    const lanIp = (local.lan_ips || [])[0] || "";
+    await serverDirect().post(
       "/printshare/announce",
       {
         station: local.hostname || "",
         hostname: local.hostname || "",
+        ip: lanIp,
         port,
         printers: shared.map((printer) => ({ name: printer.name, kind: printer.kind || "" })),
       },
@@ -154,7 +165,7 @@ export function cachedDirectory(): DirectoryPoste[] {
 export async function fetchDirectory(): Promise<{ postes: DirectoryPoste[]; offline: boolean }> {
   const key = cachedKey();
   try {
-    const { data } = await api.get("/printshare/directory", {
+    const { data } = await serverDirect().get("/printshare/directory", {
       headers: key ? { "X-Printshare-Key": key } : {},
     });
     const postes = (data?.postes || []) as DirectoryPoste[];
@@ -274,7 +285,12 @@ export function startShareLoop(): void {
   if (loopStarted) return;
   loopStarted = true;
   const tick = () => {
-    if (shareConfigured()) void announceNow();
+    if (shareConfigured()) {
+      void announceNow();
+      // The print path reads the cached copy: keep it fresh while the app
+      // runs so a printer that moves or appears is reachable within minutes.
+      void fetchDirectory();
+    }
   };
   setTimeout(tick, 5000);
   window.setInterval(tick, 120_000);

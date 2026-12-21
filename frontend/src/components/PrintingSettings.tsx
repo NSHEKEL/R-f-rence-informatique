@@ -413,7 +413,7 @@ export default function PrintingSettings({
     const sent = await printDocument(
       "Page de test EasyGest",
       "@page { size: A4 portrait; margin: 0; } body { font-family: sans-serif; padding: 20mm; }",
-      `<h2>Page de test EasyGest</h2><p>Imprimante : ${name}</p>` +
+      `<h2>Page de test EasyGest</h2><p>Imprimante : ${name.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")}</p>` +
         `<p>${new Date().toLocaleString("fr-FR")}</p>` +
         "<p>Si cette page s'imprime, la liaison fonctionne.</p>",
       { printerName: name, direct: true, requireSilent: true }
