@@ -199,7 +199,7 @@ async def enforce_failover_lock(request: Request, call_next):
     accept sales during a takeover. Reads and login stay open so the shop can
     still consult its data and finish the transfer."""
     path = request.url.path
-    if request.method in WRITE_METHODS and path.startswith("/api/")             and not path.startswith("/api/network/failover")             and not path.startswith("/api/auth/login"):
+    if request.method in WRITE_METHODS and path.startswith("/api/")             and not path.startswith("/api/network/failover")             and not path.startswith("/api/auth/login")             and not path.startswith("/api/printshare/"):
         db = SessionLocal()
         try:
             locked = failover.moved_state(db)["locked"]
