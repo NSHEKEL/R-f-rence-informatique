@@ -31,8 +31,10 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from .database import get_db
 from .escpos import PrintError, PrintUnavailable, send
-from .models import User
+from .models import CompanySettings, User
+from sqlalchemy.orm import Session
 from .local_peripherals import _local_source
 from .paths import data_dir
 from .printing import printer_devices, queue_status
@@ -281,8 +283,42 @@ def _execute(job_id: str, printer: str, data: bytes) -> None:
 class JobSubmission(BaseModel):
     job_id: str = Field(min_length=8, max_length=64)
     printer: str = Field(min_length=1, max_length=255)
-    data_b64: str = Field(max_length=2_000_000)
+    data_b64: str = Field(default="", max_length=2_000_000)
     requester: str = Field(default="", max_length=255)
+    # Receipt lines, built into ESC/POS bytes on the owning workstation so its
+    # drivers and settings apply — the sender never renders for a printer it
+    # does not know.
+    lines: list[dict] | None = None
+    cut: bool = True
+    kick: list[int] | None = None
+    copies: int = 1
+    line_spacing: int | None = None
+
+
+def _build_stream(payload: "JobSubmission") -> bytes:
+    """ESC/POS bytes of a lines job, rendered here on the owning poste."""
+    from .escpos import Line, build
+    items = payload.lines or []
+    lines = [
+        Line(
+            text=str(item.get("text", "")),
+            align=str(item.get("align", "left")),
+            bold=bool(item.get("bold", False)),
+            big=bool(item.get("big", False)),
+            barcode=str(item.get("barcode", "")),
+            qr=str(item.get("qr", "")),
+            qr_size=int(item.get("qr_size", 6)),
+            image=str(item.get("image", "")),
+            image_width=int(item.get("image_width", 0)),
+            image_height=int(item.get("image_height", 0)),
+        )
+        for item in items[:200]
+    ]
+    copies = min(max(int(payload.copies or 1), 1), 5)
+    stream = build(lines, bool(payload.cut), line_spacing=payload.line_spacing) * copies
+    if payload.kick:
+        stream += bytes(value & 0xFF for value in payload.kick if isinstance(value, int))
+    return stream
 
 
 @router.post("/jobs")
@@ -293,10 +329,16 @@ def submit_job(payload: JobSubmission, _: bool = Depends(_guard_job)):
     re-submit it after a network failure — the second submission returns the
     state of the first instead of printing again.
     """
-    try:
-        data = base64.b64decode(payload.data_b64, validate=True)
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Données illisibles.")
+    if payload.lines:
+        try:
+            data = _build_stream(payload)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Ticket illisible : {exc}")
+    else:
+        try:
+            data = base64.b64decode(payload.data_b64, validate=True)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Données illisibles.")
     if not data:
         raise HTTPException(status_code=400, detail="Travail vide.")
     shared = shared_printers()
@@ -394,19 +436,21 @@ def directory(_: bool = Depends(_guard_read)):
 
 
 @router.get("/server-key")
-def server_key(user: User = Depends(require_admin)):
+def server_key(db: Session = Depends(get_db), user: User = Depends(require_admin)):
     """The shop's sharing key, generated once on the server.
 
     Administrator sessions only: the key authorizes printing on every
     workstation, so it is handed out no wider than the people who manage
-    the shop. It lives in the printshare store — never in the receipt
-    settings, whose legacy format must survive untouched.
+    the shop. It lives in the main database — never in the receipt
+    settings, whose legacy format must survive untouched — so backups,
+    restores and server takeovers carry it and the workstations keep
+    printing without re-pairing.
     """
     import secrets
-    with LOCK, _db() as conn:
-        key = _config_get(conn, "key")
-        if not key:
-            key = secrets.token_hex(24)
-            _config_set(conn, "key", key)
-            conn.commit()
-    return {"key": key}
+    settings = db.query(CompanySettings).first()
+    if settings is None:
+        raise HTTPException(status_code=400, detail="Boutique non configurée.")
+    if not getattr(settings, "printshare_key", ""):
+        settings.printshare_key = secrets.token_hex(24)
+        db.commit()
+    return {"key": settings.printshare_key}

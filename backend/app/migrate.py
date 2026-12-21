@@ -124,6 +124,7 @@ COLUMNS: dict[str, dict[str, str]] = {
         "drive_last_file_id": "VARCHAR DEFAULT ''",
         "drive_account_email": "VARCHAR DEFAULT ''",
         "network_restrict_workstations": f"BOOLEAN DEFAULT {FALSE_LITERAL}",
+        "printshare_key": "VARCHAR(96) DEFAULT ''",
         "failover_locked": f"BOOLEAN DEFAULT {FALSE_LITERAL}",
         "failover_new_server": "VARCHAR DEFAULT ''",
         "failover_token_hash": "VARCHAR DEFAULT ''",
