@@ -299,6 +299,15 @@ def _build_stream(payload: "JobSubmission") -> bytes:
     """ESC/POS bytes of a lines job, rendered here on the owning poste."""
     from .escpos import Line, build
     items = payload.lines or []
+    # Same budget as the raw path: a receipt is a few kilobytes, never a
+    # megabyte stream — unbounded lines would fill memory and disk.
+    budget = sum(
+        len(str(item.get(field, "")))
+        for item in items[:200]
+        for field in ("text", "image", "barcode", "qr")
+    )
+    if budget > 1_500_000:
+        raise HTTPException(status_code=400, detail="Ticket trop volumineux.")
     lines = [
         Line(
             text=str(item.get("text", "")),
