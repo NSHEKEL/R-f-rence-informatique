@@ -1037,8 +1037,9 @@ window.cancelSale = function (id) {
     order.status = "open";
     delete order.sale_id;
     // L'acompte a été restitué au client dans le remboursement : la commande
-    // rouverte repart sans acompte pour ne pas le déduire une seconde fois.
-    order.deposit = 0;
+    // rouverte repart sans crédit d'acompte, mais le montant historiquement
+    // encaissé (deposit) reste inscrit pour le compte de caisse de sa journée.
+    order.deposit_credit = 0;
     toast("Vente annulée — la commande n°" + order.id + " est à nouveau en attente de livraison");
   } else {
     toast("Vente annulée, stock remis");
@@ -1613,6 +1614,7 @@ $("on-validate").addEventListener("click", () => {
     }),
     total,
     deposit,
+    deposit_credit: deposit,
     status: "open",
   };
   orders.unshift(order);
@@ -1626,7 +1628,7 @@ window.openOrder = function (id) {
   const o = orders.find((x) => x.id === id);
   if (!o) return;
   const d = new Date(o.ts);
-  let rest = o.total - (o.deposit || 0);
+  let rest = o.total - (o.deposit_credit != null ? o.deposit_credit : (o.deposit || 0));
   if (o.status === "delivered" && o.sale_id) {
     const linked = sales.find((x) => x.id === o.sale_id);
     if (linked) rest = linked.cancelled ? 0 : saleOutstanding(linked);
@@ -1656,7 +1658,8 @@ window.deliverOrder = function (id) {
     toast("Stock insuffisant pour " + short.name + (p ? " — " + p.stock + " en stock" : " — article supprimé"));
     return;
   }
-  const rest = o.total - (o.deposit || 0);
+  const credit = o.deposit_credit != null ? o.deposit_credit : (o.deposit || 0);
+  const rest = o.total - credit;
   if (!confirm("Livrer la commande ?" + (rest > 0 ? " Le reste de " + fmt(rest) + " part en dette du client." : ""))) return;
   let customerId = null;
   if (rest > 0) {
@@ -1677,7 +1680,8 @@ window.deliverOrder = function (id) {
     op: uuid(),
     seller: currentUser ? currentUser.name : "",
     customer_id: customerId,
-    paid: o.deposit || 0,
+    paid: credit,
+    deposit_applied: credit,
   };
   o.lines.forEach((l) => {
     const p = products.find((x) => x.id === l.product_id);
@@ -1697,11 +1701,13 @@ window.cancelOrder = function (id) {
   if (!isOwner()) { toast("Réservé au patron"); return; }
   const o = orders.find((x) => x.id === id);
   if (!o || o.status !== "open") return;
-  const warn = "Annuler cette commande ?" + (o.deposit > 0 ? " L'acompte de " + fmt(o.deposit) + " sera compté comme restitué au client (sortie de caisse)." : "");
+  const credit = o.deposit_credit != null ? o.deposit_credit : (o.deposit || 0);
+  const warn = "Annuler cette commande ?" + (credit > 0 ? " L'acompte de " + fmt(credit) + " sera compté comme restitué au client (sortie de caisse)." : "");
   if (!confirm(warn)) return;
   o.status = "cancelled";
-  if (o.deposit > 0) {
-    payments.push({ id: nextIds.payment++, ts: Date.now(), sale_id: null, customer_id: o.customer_id || null, amount: -o.deposit });
+  if (credit > 0) {
+    payments.push({ id: nextIds.payment++, ts: Date.now(), sale_id: null, customer_id: o.customer_id || null, amount: -credit });
+    o.deposit_credit = 0;
   }
   persist();
   closeModal();
@@ -1843,8 +1849,12 @@ function tillCashSince(ts) {
   // Acompte des commandes livrées : encaissé à la commande, il ne doit pas
   // être compté une seconde fois dans le paid de la vente de livraison.
   const depositBySale = {};
+  sales.forEach((s) => {
+    if (s.deposit_applied) depositBySale[s.id] = s.deposit_applied;
+  });
   orders.forEach((o) => {
-    if (o.sale_id && o.deposit) depositBySale[o.sale_id] = o.deposit;
+    // Ventes de livraison écrites avant ce suivi : repli sur la commande.
+    if (o.sale_id && o.deposit && !(o.sale_id in depositBySale)) depositBySale[o.sale_id] = o.deposit;
   });
   // Les ventes annulées comptent aussi : l'argent encaissé est bien entré en
   // caisse, et sa restitution est déjà tracée par le paiement négatif.
