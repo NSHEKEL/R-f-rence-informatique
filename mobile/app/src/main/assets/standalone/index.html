@@ -1036,6 +1036,9 @@ window.cancelSale = function (id) {
   if (order) {
     order.status = "open";
     delete order.sale_id;
+    // L'acompte a été restitué au client dans le remboursement : la commande
+    // rouverte repart sans acompte pour ne pas le déduire une seconde fois.
+    order.deposit = 0;
     toast("Vente annulée — la commande n°" + order.id + " est à nouveau en attente de livraison");
   } else {
     toast("Vente annulée, stock remis");
@@ -2120,9 +2123,7 @@ window.tryPin = function (id) {
   }
   delete pinAttempts[id];
   currentUser = u;
-  $("lockscreen").classList.add("hidden");
-  applyPermissions();
-  refreshUserChip();
+  lockIfNeeded();
   renderHome();
   toast("Bonjour " + u.name);
 };
