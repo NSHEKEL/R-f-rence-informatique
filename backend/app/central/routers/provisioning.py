@@ -398,6 +398,16 @@ def mirror(payload: MirrorRequest, db: Session = Depends(get_db)):
         row.seller = expense.seller
         row.seller_email = expense.seller_email.strip().lower()
 
+    deletions_acked: list[int] = []
+    if payload.expense_deletions:
+        for remote_id in payload.expense_deletions[:500]:
+            row = expenses.get(remote_id)
+            if row is not None and row.installation_uid == installation.uid:
+                db.delete(row)
+            # Acknowledged whether present or already gone: the tombstone has
+            # done its job either way.
+            deletions_acked.append(remote_id)
+
     # Magasin identity self-declared by the shop (never overwrites a name or
     # city the console set by hand).
     if payload.shop_name and not installation.shop_name:
@@ -467,7 +477,7 @@ def mirror(payload: MirrorRequest, db: Session = Depends(get_db)):
         )
     _alert_support_requests(db, client, installation, new_requests)
     return {"status": "ok", "code": mobile_code(db, client), "sales": len(payload.sales), "excluded_operations": excluded_operations, "collisions": collisions,
-            "resync": resync}
+            "resync": resync, "expense_deletions_acked": deletions_acked}
 
 
 def _alert_support_requests(db, client, installation, requests) -> None:

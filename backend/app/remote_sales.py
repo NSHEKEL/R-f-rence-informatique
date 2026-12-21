@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 
 from . import licensing
 from .database import SessionLocal
-from .models import CompanySettings, Expense, OfflineEvent, Sale, SaleReturn, SupportRequest, User
+from .models import CompanySettings, Expense, OfflineEvent, Sale, SaleReturn, SupportRequest, User, MirrorExpenseDeletion
 from .permissions import has_permission
 
 # Window of sales kept on the central server for the phone.
@@ -316,6 +316,7 @@ def _push_once(db: Session, resync_done: bool = False) -> dict:
             "offline_exclusions": [payload for _, payload in exclusions],
             "returns": returns,
             "expenses": expenses,
+            "expense_deletions": [row.remote_id for row in db.query(MirrorExpenseDeletion).all()],
             "support_requests": _support_requests(db),
             "cash_balances": _cash_balances(db),
             # Magasin identity, so the console can name each installation.
@@ -333,6 +334,9 @@ def _push_once(db: Session, resync_done: bool = False) -> dict:
             event.result = json.dumps(result, ensure_ascii=False)
     # The copy left the shop: the next push only carries rows after these.
     # Only written after a successful answer, so a network outage loses nothing.
+    acked = set(answer.get("expense_deletions_acked", []))
+    if acked:
+        db.query(MirrorExpenseDeletion).filter(MirrorExpenseDeletion.remote_id.in_(acked)).delete(synchronize_session=False)
     if cursors is not None:
         cursors.mirror_sale_cursor = max(sale_max, sale_cursor)
         cursors.mirror_return_cursor = max(return_max, return_cursor)
