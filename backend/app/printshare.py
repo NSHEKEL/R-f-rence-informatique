@@ -467,6 +467,13 @@ def announce(payload: Announcement, request: Request, _: bool = Depends(_guard_j
         if name:
             printers.append({"name": name, "kind": str(entry.get("kind", ""))[:60]})
     with LOCK, _db() as conn:
+        # A workstation keeps exactly one row: when its address changes
+        # (new DHCP lease, other network card), the former address must not
+        # keep receiving print jobs.
+        conn.execute(
+            "DELETE FROM directory WHERE ip != ? AND (station = ? OR (hostname != '' AND hostname = ?))",
+            (ip, payload.station, payload.hostname),
+        )
         conn.execute(
             "INSERT OR REPLACE INTO directory (ip, station, hostname, port, printers, updated) VALUES (?, ?, ?, ?, ?, ?)",
             (ip, payload.station, payload.hostname, payload.port, json.dumps(printers), time.time()),
