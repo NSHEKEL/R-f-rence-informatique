@@ -70,10 +70,11 @@
 <body>
 <header>
   <button class="back hidden" id="back">←</button>
-  <div>
+  <div style="flex:1">
     <h1 id="shop-name">Ma boutique</h1>
     <p id="screen-sub">Tableau de bord</p>
   </div>
+  <button class="back hidden" id="user-chip" style="width:auto;padding:0 10px;font-size:12px;font-weight:700" onclick="switchUser()"></button>
 </header>
 <main>
 
@@ -114,7 +115,7 @@
         <div class="t">Ventes</div>
         <div class="s">Historique &amp; annulations</div>
       </div>
-      <div class="tile" tabindex="0" role="button" onclick="go('stats')" onkeydown="if(event.key==='Enter'||event.key===' ')go('stats')">
+      <div class="tile" tabindex="0" role="button" onclick="go('stats')" onkeydown="if(event.key==='Enter'||event.key===' ')go('stats')" data-owner-only>
         <div class="ico ico-violet">📊</div>
         <div class="t">Statistiques</div>
         <div class="s">Rapports &amp; analyses</div>
@@ -139,7 +140,7 @@
         <div class="t">Commandes</div>
         <div class="s">Acomptes &amp; livraisons</div>
       </div>
-      <div class="tile" tabindex="0" role="button" onclick="go('treasury')" onkeydown="if(event.key==='Enter'||event.key===' ')go('treasury')">
+      <div class="tile" tabindex="0" role="button" onclick="go('treasury')" onkeydown="if(event.key==='Enter'||event.key===' ')go('treasury')" data-owner-only>
         <div class="ico ico-violet">💰</div>
         <div class="t">Trésorerie</div>
         <div class="s">Caisse &amp; dépenses</div>
@@ -149,7 +150,17 @@
         <div class="t">Inventaire</div>
         <div class="s">Compter &amp; corriger le stock</div>
       </div>
-      <div class="tile" tabindex="0" role="button" onclick="go('settings')" onkeydown="if(event.key==='Enter'||event.key===' ')go('settings')">
+      <div class="tile" tabindex="0" role="button" onclick="go('till')" onkeydown="if(event.key==='Enter'||event.key===' ')go('till')">
+        <div class="ico ico-teal">💵</div>
+        <div class="t">Caisse</div>
+        <div class="s">Ouvrir &amp; fermer la journée</div>
+      </div>
+      <div class="tile" tabindex="0" role="button" onclick="go('teamscreen')" onkeydown="if(event.key==='Enter'||event.key===' ')go('teamscreen')" data-owner-only>
+        <div class="ico ico-orange">👥</div>
+        <div class="t">Équipe</div>
+        <div class="s">Utilisateurs &amp; droits</div>
+      </div>
+      <div class="tile" tabindex="0" role="button" onclick="go('settings')" onkeydown="if(event.key==='Enter'||event.key===' ')go('settings')" data-owner-only>
         <div class="ico ico-teal">⚙️</div>
         <div class="t">Réglages</div>
         <div class="s">Boutique &amp; sauvegarde</div>
@@ -277,6 +288,21 @@
     <div id="expenses-list"></div>
   </section>
 
+  <!-- ================= CAISSE ================= -->
+  <section id="screen-till" class="hidden">
+    <div id="till-box"></div>
+    <div id="till-history"></div>
+  </section>
+
+  <!-- ================= ÉQUIPE ================= -->
+  <section id="screen-teamscreen" class="hidden">
+    <div class="card">
+      <p class="muted">Ajoute les vendeurs qui utilisent ce téléphone. Chacun a son code PIN. Le patron voit tout ; le vendeur vend mais ne peut ni annuler, ni voir les chiffres, ni toucher aux réglages.</p>
+    </div>
+    <button class="btn btn-primary" id="add-user" style="margin-bottom:12px">+ Ajouter un utilisateur</button>
+    <div id="team-list"></div>
+  </section>
+
   <!-- ================= INVENTAIRE ================= -->
   <section id="screen-inventory" class="hidden">
     <div class="card">
@@ -326,6 +352,12 @@
       <button class="btn btn-primary grow" id="checkout">Encaisser</button>
     </div>
   </div>
+</div>
+
+<div id="lockscreen" class="hidden" style="position:fixed;inset:0;background:linear-gradient(160deg,#0f172a,#1e293b);z-index:60;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px">
+  <div style="font-size:2rem;margin-bottom:6px">🔒</div>
+  <div id="lock-shop" style="color:#fff;font-weight:700;font-size:1.2rem;margin-bottom:18px"></div>
+  <div id="lock-users" style="width:100%;max-width:400px"></div>
 </div>
 
 <div id="modal" class="hidden" style="position:fixed;inset:0;background:rgba(15,23,42,.5);z-index:40;display:flex;align-items:flex-end;justify-content:center">
@@ -416,6 +448,10 @@ let quotes = data.quotes || [];
 let orders = data.orders || [];
 let expenses = data.expenses || [];
 let inventories = data.inventories || [];
+let team = data.team || [];
+let currentUser = null;
+let till = data.till || null;
+let tillSessions = data.till_sessions || [];
 let cart = [];
 let quoteCart = [];
 let orderCart = [];
@@ -429,11 +465,13 @@ if (!nextIds.quote) nextIds.quote = 1;
 if (!nextIds.order) nextIds.order = 1;
 if (!nextIds.expense) nextIds.expense = 1;
 if (!nextIds.inventory) nextIds.inventory = 1;
+if (!nextIds.user) nextIds.user = 1;
+if (!nextIds.till) nextIds.till = 1;
 
 function persist(skipSync) {
   // A single write: a process stop can never leave stock reduced without
   // its sale, which four independent writes allowed.
-  store.set("data", { cfg, products, sales, supplies, customers, payments, quotes, orders, expenses, inventories, ids: nextIds });
+  store.set("data", { cfg, products, sales, supplies, customers, payments, quotes, orders, expenses, inventories, team, till, till_sessions: tillSessions, ids: nextIds });
   if (!skipSync && typeof scheduleSync === "function") scheduleSync();
 }
 
@@ -473,13 +511,15 @@ const TITLES = {
   ordernew: "Nouvelle commande",
   treasury: "Trésorerie",
   inventory: "Inventaire",
+  teamscreen: "Équipe",
+  till: "Caisse",
   settings: "Réglages",
 };
 let screen = "home";
 
 function go(name) {
   screen = name;
-  ["home", "sell", "products", "sales", "stats", "supplies", "supplynew", "credits", "quotes", "quotenew", "orders", "ordernew", "treasury", "inventory", "settings"].forEach((s) => $("screen-" + s).classList.toggle("hidden", s !== name));
+  ["home", "sell", "products", "sales", "stats", "supplies", "supplynew", "credits", "quotes", "quotenew", "orders", "ordernew", "treasury", "inventory", "teamscreen", "till", "settings"].forEach((s) => $("screen-" + s).classList.toggle("hidden", s !== name));
   $("back").classList.toggle("hidden", name === "home");
   $("screen-sub").textContent = TITLES[name] || "";
   window.__easygestMobileAtHome = name === "home";
@@ -498,6 +538,9 @@ function go(name) {
   if (name === "ordernew") renderOrderForm();
   if (name === "treasury") renderTreasury();
   if (name === "inventory") renderInventory();
+  if (name === "teamscreen") renderTeam();
+  if (name === "till") renderTill();
+  applyPermissions();
   if (name === "settings") renderSettings();
 }
 window.go = go;
@@ -755,6 +798,7 @@ window.confirmCreditSale = function () {
     total,
     cancelled: false,
     op: uuid(),
+    seller: currentUser ? currentUser.name : "",
     customer_id: customerId,
     paid,
   };
@@ -785,6 +829,7 @@ window.confirmSale = function () {
     total: cartTotal(),
     cancelled: false,
     op: uuid(),
+    seller: currentUser ? currentUser.name : "",
   };
   lines.forEach((l) => { l.product.stock = Math.max(0, l.product.stock - lineUnits(l)); });
   sales.unshift(sale);
@@ -912,6 +957,7 @@ window.removePack = function (id, index) {
 };
 
 window.deleteProduct = function (id) {
+  if (!isOwner()) { toast("Réservé au patron"); return; }
   if (!confirm("Supprimer cet article ? Les ventes passées sont conservées.")) return;
   products = products.filter((p) => p.id !== id);
   persist();
@@ -956,6 +1002,7 @@ window.openSale = function (id) {
 };
 
 window.cancelSale = function (id) {
+  if (!isOwner()) { toast("Réservé au patron"); return; }
   const s = sales.find((x) => x.id === id);
   if (!s || s.cancelled) return;
   const repaid = salePayments(id) + (s.paid || 0);
@@ -1393,6 +1440,7 @@ window.convertQuote = function (id) {
     total: q.total,
     cancelled: false,
     op: uuid(),
+    seller: currentUser ? currentUser.name : "",
   };
   q.lines.forEach((l) => {
     const p = products.find((x) => x.id === l.product_id);
@@ -1604,6 +1652,7 @@ window.deliverOrder = function (id) {
     total: o.total,
     cancelled: false,
     op: uuid(),
+    seller: currentUser ? currentUser.name : "",
     customer_id: customerId,
     paid: o.deposit || 0,
   };
@@ -1707,6 +1756,7 @@ window.openExpense = function (id) {
 };
 
 window.deleteExpense = function (id) {
+  if (!isOwner()) { toast("Réservé au patron"); return; }
   if (!confirm("Supprimer cette dépense ?")) return;
   expenses = expenses.filter((x) => x.id !== id);
   persist();
@@ -1760,6 +1810,248 @@ $("inv-validate").addEventListener("click", () => {
   renderPick();
   toast("Inventaire enregistré — " + corrections.length + " correction(s)");
 });
+
+/* ---------- caisse : ouverture et fermeture de journée ---------- */
+function tillCashSince(ts) {
+  const cashSales = sales.filter((s) => !s.cancelled && !s.customer_id && s.ts >= ts).reduce((sum, s) => sum + s.total, 0);
+  const creditPaid = sales.filter((s) => !s.cancelled && s.customer_id && s.ts >= ts).reduce((sum, s) => sum + (s.paid || 0), 0);
+  const repaid = payments.filter((p) => p.ts >= ts).reduce((sum, p) => sum + p.amount, 0);
+  const spent = expenses.filter((e) => e.ts >= ts).reduce((sum, e) => sum + e.amount, 0);
+  return { inCash: cashSales + creditPaid + repaid, out: spent, cashSales, creditPaid, repaid };
+}
+
+function renderTill() {
+  const box = $("till-box");
+  if (!till) {
+    box.innerHTML = `
+      <div class="card">
+        <h2>Caisse fermée</h2>
+        <p class="muted" style="margin-bottom:10px">Ouvre la caisse au début de la journée avec le fond de caisse — la monnaie laissée dans le tiroir.</p>
+        <label>Fond de caisse (F)</label>
+        <input id="till-float" type="number" min="0" inputmode="numeric" value="0">
+        <button class="btn btn-primary" style="width:100%;margin-top:12px" onclick="openTill()">Ouvrir la caisse</button>
+      </div>`;
+  } else {
+    const flow = tillCashSince(till.opened_at);
+    const expected = (till.opening_float || 0) + flow.inCash - flow.out;
+    box.innerHTML = `
+      <div class="card">
+        <h2>Caisse ouverte</h2>
+        <p class="muted">depuis ${new Date(till.opened_at).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" })}${till.opened_by ? " — par " + esc(till.opened_by) : ""}</p>
+        <div class="total-row" style="margin-top:10px"><span class="muted">Fond de caisse</span><b>${fmt(till.opening_float || 0)}</b></div>
+        <div class="total-row" style="margin-top:4px"><span class="muted">Entrées (ventes + remboursements)</span><b>+ ${fmt(flow.inCash)}</b></div>
+        <div class="total-row" style="margin-top:4px"><span class="muted">Dépenses</span><b class="stock-low">− ${fmt(flow.out)}</b></div>
+        <div class="total-row" style="margin-top:8px;border-top:1px solid var(--line);padding-top:8px"><span class="muted">Attendu en caisse</span><span class="big">${fmt(expected)}</span></div>
+        <button class="btn btn-primary" style="width:100%;margin-top:12px" onclick="closeTillForm(${expected})">Fermer la caisse — compter l'argent</button>
+      </div>`;
+  }
+  $("till-history").innerHTML = tillSessions.length === 0
+    ? ""
+    : `<div class="card" style="margin-top:12px"><h2>Journées passées</h2>` + tillSessions.slice(0, 10).map((t) => {
+        const d = new Date(t.closed_at);
+        const gap = t.counted - t.expected;
+        return `<div class="sale-line row"><div class="grow pname">${d.toLocaleDateString("fr-FR")}</div><span class="${gap === 0 ? "muted" : "stock-low"}">${gap === 0 ? "juste" : (gap > 0 ? "+" : "") + fmt(gap)}</span></div>`;
+      }).join("") + `</div>`;
+}
+
+window.openTill = function () {
+  const float = Math.max(0, Math.round(Number($("till-float").value) || 0));
+  till = { opened_at: Date.now(), opening_float: float, opened_by: currentUser ? currentUser.name : "" };
+  persist();
+  renderTill();
+  toast("Caisse ouverte — bonne journée !");
+};
+
+window.closeTillForm = function (expected) {
+  openModal(`
+    <h2>Fermer la caisse</h2>
+    <p class="muted">Attendu : <b>${fmt(expected)}</b>. Compte l'argent réellement présent et écris-le.</p>
+    <label>Montant compté (F)</label>
+    <input id="till-counted" type="number" min="0" inputmode="numeric">
+    <button class="btn btn-primary" style="width:100%;margin-top:14px" onclick="closeTill(${expected})">Fermer la journée</button>
+  `);
+};
+
+window.closeTill = function (expected) {
+  const raw = $("till-counted").value.trim();
+  if (raw === "") { toast("Écris le montant compté"); return; }
+  const counted = Math.max(0, Math.round(Number(raw) || 0));
+  const gap = counted - expected;
+  if (!confirm("Fermer la journée ? Écart : " + (gap === 0 ? "caisse juste" : (gap > 0 ? "+" : "") + fmt(gap)))) return;
+  tillSessions.unshift({
+    id: nextIds.till++,
+    opened_at: till.opened_at,
+    opening_float: till.opening_float || 0,
+    closed_at: Date.now(),
+    closed_by: currentUser ? currentUser.name : "",
+    counted,
+    expected,
+  });
+  till = null;
+  persist();
+  closeModal();
+  renderTill();
+  toast(gap === 0 ? "Journée fermée — caisse juste" : "Journée fermée — écart " + (gap > 0 ? "+" : "") + fmt(gap));
+};
+
+/* ---------- équipe : utilisateurs, droits, verrouillage ---------- */
+function isOwner() {
+  return team.length === 0 || (currentUser && currentUser.role === "owner");
+}
+
+function applyPermissions() {
+  const hide = !isOwner();
+  document.querySelectorAll("[data-owner-only]").forEach((el) => {
+    el.style.display = hide ? "none" : "";
+  });
+  if (hide && ["stats", "treasury", "teamscreen", "settings", "inventory"].includes(screen)) go("home");
+}
+
+function renderTeam() {
+  $("team-list").innerHTML = team.length === 0
+    ? `<div class="empty">Aucun utilisateur — le téléphone est libre d'accès. Ajoute le patron d'abord, puis les vendeurs.</div>`
+    : team.map((u) => `
+      <div class="product" onclick="openUser(${u.id})">
+        <div class="grow">
+          <div class="pname">${esc(u.name)}</div>
+          <div class="pmeta">${u.role === "owner" ? "patron — tous les droits" : "vendeur — vente uniquement"}</div>
+        </div>
+      </div>`).join("");
+}
+
+$("add-user").addEventListener("click", () => {
+  openModal(`
+    <h2>Nouvel utilisateur</h2>
+    <label>Nom</label>
+    <input id="us-name" type="text" placeholder="Ex. Fatou">
+    <label>Code PIN (4 chiffres ou plus)</label>
+    <input id="us-pin" type="password" inputmode="numeric">
+    <label>Rôle</label>
+    <select id="us-role">
+      <option value="seller">Vendeur — vend, sans les chiffres ni réglages</option>
+      <option value="owner">Patron — tous les droits</option>
+    </select>
+    <button class="btn btn-primary" style="width:100%;margin-top:14px" onclick="saveUser()">Enregistrer</button>
+  `);
+});
+
+window.saveUser = function () {
+  const name = $("us-name").value.trim();
+  const pin = $("us-pin").value.trim();
+  const role = $("us-role").value;
+  if (!name) { toast("Écris le nom"); return; }
+  if (pin.length < 4) { toast("PIN d'au moins 4 chiffres"); return; }
+  if (team.some((u) => u.name.toLowerCase() === name.toLowerCase())) { toast("Ce nom est déjà pris"); return; }
+  const user = { id: nextIds.user++, name, pin, role };
+  team.push(user);
+  if (!currentUser) currentUser = user;
+  persist();
+  closeModal();
+  renderTeam();
+  toast(name + " ajouté" + (role === "owner" ? " — patron" : ""));
+};
+
+window.openUser = function (id) {
+  const u = team.find((x) => x.id === id);
+  if (!u) return;
+  openModal(`
+    <h2>${esc(u.name)}</h2>
+    <p class="muted">${u.role === "owner" ? "Patron — tous les droits" : "Vendeur — vente uniquement"}</p>
+    <label>Nouveau PIN (laisser vide pour garder l'actuel)</label>
+    <input id="us-newpin" type="password" inputmode="numeric">
+    <button class="btn btn-primary" style="width:100%;margin-top:12px" onclick="changePin(${u.id})">Changer le PIN</button>
+    ${u.role !== "owner" || team.filter((x) => x.role === "owner").length > 1 ? `<button class="btn btn-danger" style="width:100%;margin-top:8px" onclick="removeUser(${u.id})">Retirer cet utilisateur</button>` : ""}
+  `);
+};
+
+window.changePin = function (id) {
+  const u = team.find((x) => x.id === id);
+  const pin = $("us-newpin").value.trim();
+  if (!u || !pin) { toast("Écris le nouveau PIN"); return; }
+  if (pin.length < 4) { toast("PIN d'au moins 4 chiffres"); return; }
+  u.pin = pin;
+  persist();
+  closeModal();
+  toast("PIN changé");
+};
+
+window.removeUser = function (id) {
+  const u = team.find((x) => x.id === id);
+  if (!u) return;
+  if (!confirm("Retirer " + u.name + " ? Il ne pourra plus vendre sur ce téléphone.")) return;
+  team = team.filter((x) => x.id !== id);
+  persist();
+  closeModal();
+  renderTeam();
+  toast("Utilisateur retiré");
+};
+
+/* ---------- verrouillage ---------- */
+function refreshUserChip() {
+  const chip = $("user-chip");
+  if (!chip) return;
+  if (team.length > 0 && currentUser) {
+    chip.textContent = "👤 " + currentUser.name;
+    chip.classList.remove("hidden");
+  } else {
+    chip.classList.add("hidden");
+  }
+}
+
+function lockIfNeeded() {
+  refreshUserChip();
+  if (team.length === 0 || currentUser) {
+    $("lockscreen").classList.add("hidden");
+    applyPermissions();
+    return;
+  }
+  $("lock-shop").textContent = cfg && cfg.name ? cfg.name : "Boutique";
+  $("lock-users").innerHTML = team.map((u) => `
+    <button class="btn" style="width:100%;margin-bottom:10px;background:#fff;font-size:1.1rem;padding:14px" onclick="askPin(${u.id})">${esc(u.name)}</button>
+  `).join("");
+  $("lockscreen").classList.remove("hidden");
+}
+
+window.askPin = function (id) {
+  const u = team.find((x) => x.id === id);
+  if (!u) return;
+  $("lock-users").innerHTML = `
+    <div style="background:#fff;border-radius:14px;padding:16px">
+      <div style="font-weight:700;margin-bottom:8px">${esc(u.name)} — ton PIN</div>
+      <input id="lock-pin" type="password" inputmode="numeric" style="width:100%;font-size:1.3rem;text-align:center;margin-bottom:10px" autofocus>
+      <button class="btn btn-primary" style="width:100%" onclick="tryPin(${u.id})">Entrer</button>
+      <button class="btn btn-ghost" style="width:100%;margin-top:8px" onclick="lockIfNeeded()">← Choisir un autre utilisateur</button>
+    </div>`;
+  const input = $("lock-pin");
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter") tryPin(id); });
+  setTimeout(() => input.focus(), 100);
+};
+
+window.tryPin = function (id) {
+  const u = team.find((x) => x.id === id);
+  const input = $("lock-pin");
+  if (!u || !input) return;
+  if (input.value.trim() !== u.pin) {
+    input.value = "";
+    input.style.borderColor = "#dc2626";
+    toast("PIN incorrect");
+    return;
+  }
+  currentUser = u;
+  $("lockscreen").classList.add("hidden");
+  applyPermissions();
+  refreshUserChip();
+  renderDashboard();
+  toast("Bonjour " + u.name);
+};
+
+window.switchUser = function () {
+  if (team.length === 0) return;
+  currentUser = null;
+  cart = [];
+  renderCartBar();
+  lockIfNeeded();
+};
 
 /* ---------- suivi à distance : synchronisation centrale ---------- */
 const CENTRAL = "https://easygest-central.vercel.app";
@@ -1878,7 +2170,7 @@ function mirrorPayload() {
       status: x.cancelled ? "Annulée" : "Payée",
       payment_method: x.customer_id ? "Crédit" : "Espèces",
       customer: customerNameOf(x),
-      seller: s.ownerName,
+      seller: x.seller || s.ownerName,
       seller_email: s.email,
       items: x.lines.map((l) => ({ name: l.name, quantity: l.qty, unit_price: l.price, subtotal: l.price * l.qty })),
     })),
@@ -1986,7 +2278,7 @@ $("cfg-save").addEventListener("click", () => {
 });
 
 $("export-data").addEventListener("click", () => {
-  const payload = JSON.stringify({ cfg, products, sales, supplies, customers, payments, quotes, orders, expenses, inventories, exported_at: new Date().toISOString() }, null, 2);
+  const payload = JSON.stringify({ cfg, products, sales, supplies, customers, payments, quotes, orders, expenses, inventories, team, till, till_sessions: tillSessions, exported_at: new Date().toISOString() }, null, 2);
   const blob = new Blob([payload], { type: "application/json" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
@@ -2022,6 +2314,10 @@ $("import-file").addEventListener("change", (event) => {
       orders = backup.orders || [];
       expenses = backup.expenses || [];
       inventories = backup.inventories || [];
+      team = backup.team || [];
+      currentUser = null;
+      till = backup.till || null;
+      tillSessions = backup.till_sessions || [];
       const maxOf = (rows) => rows.reduce((m, r) => Math.max(m, r.id || 0), 0);
       nextIds = {
         product: maxOf(products) + 1,
@@ -2033,6 +2329,8 @@ $("import-file").addEventListener("change", (event) => {
         order: maxOf(orders) + 1,
         expense: maxOf(expenses) + 1,
         inventory: maxOf(inventories) + 1,
+        user: maxOf(team) + 1,
+        till: maxOf(tillSessions) + 1,
       };
       cart = [];
       persist();
@@ -2057,6 +2355,7 @@ function renderAll() {
 renderAll();
 go("home");
 ensureSetup();
+lockIfNeeded();
 </script>
 </body>
 </html>
