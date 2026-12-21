@@ -303,6 +303,10 @@ export function startShareLoop(): void {
   loopStarted = true;
   const tick = () => {
     if (shareConfigured()) {
+      // Even a poste sharing nothing must follow a server takeover:
+      // the locked former server still answers directory reads, so without
+      // this probe the poste would keep its stale printer list forever.
+      void followServerMove();
       void announceNow();
       // The print path reads the cached copy: keep it fresh while the app
       // runs so a printer that moves or appears is reachable within minutes.
