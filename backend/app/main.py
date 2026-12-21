@@ -313,6 +313,7 @@ def on_startup():
     threading.Thread(target=_housekeeping, daemon=True).start()
     auto_close.start()
     failover.start_standby_loop()
+    printshare.startup()
     if backup.IS_SQLITE:
         threading.Thread(target=backup.scheduler_loop, daemon=True).start()
 

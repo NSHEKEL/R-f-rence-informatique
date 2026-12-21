@@ -31,17 +31,24 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from .database import get_db
 from .escpos import PrintError, PrintUnavailable, send
-from .models import CompanySettings, User
+from .models import User
+from .local_peripherals import _local_source
 from .paths import data_dir
 from .printing import printer_devices, queue_status
-from .auth import get_current_user
-from sqlalchemy.orm import Session
+from .auth import require_admin
 
 log = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/printshare", tags=["printshare"])
+
+
+def startup() -> None:
+    """Resume or settle the jobs interrupted when the workstation last stopped."""
+    try:
+        _sweep_interrupted()
+    except sqlite3.Error:
+        log.exception("printshare startup sweep failed")
 
 LOCK = threading.RLock()
 _PRINTER_LOCKS: dict[str, threading.Lock] = {}
@@ -54,6 +61,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     printer TEXT NOT NULL,
     requester TEXT DEFAULT '',
     bytes INTEGER DEFAULT 0,
+    data BLOB,
     status TEXT NOT NULL,
     error TEXT DEFAULT '',
     created REAL NOT NULL,
@@ -79,6 +87,10 @@ def _db() -> sqlite3.Connection:
     conn = sqlite3.connect(str(path), timeout=10)
     conn.execute("PRAGMA journal_mode=WAL")
     conn.executescript(_SCHEMA)
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(jobs)").fetchall()}
+    if "data" not in columns:
+        conn.execute("ALTER TABLE jobs ADD COLUMN data BLOB")
+        conn.commit()
     return conn
 
 
@@ -132,8 +144,13 @@ def _guard_read(request: Request):
 
 
 def _guard_write(request: Request):
-    """Configuration: only ever from the workstation's own window."""
-    if _from_this_window(request):
+    """Configuration: only ever from the workstation's own window.
+
+    Loopback alone is not enough — any local process can open a socket;
+    the origin/referer chain must match the window of this workstation,
+    the same trust rule the other peripherals endpoints already use.
+    """
+    if _from_this_window(request) and _local_source(request):
         return True
     raise HTTPException(status_code=401, detail="Configuration réservée à la fenêtre EasyGest de ce poste.")
 
@@ -214,9 +231,31 @@ def _job_dict(row) -> dict:
 
 def _set_status(job_id: str, status: str, error: str = "") -> None:
     with LOCK, _db() as conn:
-        conn.execute("UPDATE jobs SET status = ?, error = ?, updated = ? WHERE job_id = ?",
-                     (status, error, time.time(), job_id))
+        if status in {"done", "error"}:
+            # Finished jobs no longer need their bytes — only their state.
+            conn.execute("UPDATE jobs SET status = ?, error = ?, data = NULL, updated = ? WHERE job_id = ?",
+                         (status, error, time.time(), job_id))
+        else:
+            conn.execute("UPDATE jobs SET status = ?, error = ?, updated = ? WHERE job_id = ?",
+                         (status, error, time.time(), job_id))
         conn.commit()
+
+
+def _sweep_interrupted() -> None:
+    """Startup recovery, once per process.
+
+    A job still 'queued' never reached the spooler — it is printed now.
+    A job still 'printing' was cut in the middle: it may be half out of
+    the printer, so it becomes 'uncertain' and is NEVER reprinted
+    automatically — the cashier decides after looking at the paper.
+    """
+    with LOCK, _db() as conn:
+        conn.execute("UPDATE jobs SET status = 'uncertain', updated = ? WHERE status = 'printing'", (time.time(),))
+        rows = conn.execute("SELECT job_id, printer, data FROM jobs WHERE status = 'queued'").fetchall()
+        conn.commit()
+    for job_id, printer, data in rows:
+        if data:
+            threading.Thread(target=_execute, args=(job_id, printer, bytes(data)), daemon=True).start()
 
 
 def _execute(job_id: str, printer: str, data: bytes) -> None:
@@ -271,8 +310,8 @@ def submit_job(payload: JobSubmission, _: bool = Depends(_guard_job)):
             return _job_dict(row) | {"duplicate": True}
         now = time.time()
         conn.execute(
-            "INSERT INTO jobs (job_id, printer, requester, bytes, status, created, updated) VALUES (?, ?, ?, ?, 'queued', ?, ?)",
-            (payload.job_id, payload.printer, payload.requester, len(data), now, now),
+            "INSERT INTO jobs (job_id, printer, requester, bytes, data, status, created, updated) VALUES (?, ?, ?, ?, ?, 'queued', ?, ?)",
+            (payload.job_id, payload.printer, payload.requester, len(data), data, now, now),
         )
         conn.commit()
 
@@ -321,12 +360,12 @@ def announce(payload: Announcement, request: Request, _: bool = Depends(_guard_j
     ip = request.client.host if request.client else ""
     if not ip:
         raise HTTPException(status_code=400, detail="Poste introuvable.")
-    # Only genuinely shared printers are published, with their live state.
-    shared = shared_printers()
+    # The announcer decides which of its printers are shared — the directory
+    # only sanitizes and stores what the key-authenticated workstation declares.
     printers = []
     for entry in payload.printers[:40]:
         name = str(entry.get("name", ""))[:255]
-        if name and shared.get(name):
+        if name:
             printers.append({"name": name, "kind": str(entry.get("kind", ""))[:60]})
     with LOCK, _db() as conn:
         conn.execute(
@@ -355,27 +394,19 @@ def directory(_: bool = Depends(_guard_read)):
 
 
 @router.get("/server-key")
-def server_key(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+def server_key(user: User = Depends(require_admin)):
     """The shop's sharing key, generated once on the server.
 
-    Requires a normal user session on the server — this is how workstations
-    learn the key without it ever travelling unauthenticated.
+    Administrator sessions only: the key authorizes printing on every
+    workstation, so it is handed out no wider than the people who manage
+    the shop. It lives in the printshare store — never in the receipt
+    settings, whose legacy format must survive untouched.
     """
-    import json as jsonlib
     import secrets
-    settings = db.query(CompanySettings).first()
-    if settings is None:
-        raise HTTPException(status_code=400, detail="Boutique non configurée.")
-    config = {}
-    if settings.printing_config:
-        try:
-            config = jsonlib.loads(settings.printing_config)
-        except ValueError:
-            config = {}
-    key = config.get("share_key", "")
-    if not key:
-        key = secrets.token_hex(24)
-        config["share_key"] = key
-        settings.printing_config = jsonlib.dumps(config)
-        db.commit()
+    with LOCK, _db() as conn:
+        key = _config_get(conn, "key")
+        if not key:
+            key = secrets.token_hex(24)
+            _config_set(conn, "key", key)
+            conn.commit()
     return {"key": key}
