@@ -182,7 +182,17 @@ def printers(_: bool = Depends(_guard_read)):
             "shared": bool(shared.get(device.name)),
             "busy": device.name in _BUSY,
         })
-    return {"printers": devices, "key_configured": bool(local_key())}
+    import os
+    import socket
+    port = int(os.getenv("EASYGEST_PORT", "8000") or 8000)
+    try:
+        written = (data_dir() / "runtime.port").read_text(encoding="ascii").strip()
+        if written.isdigit():
+            port = int(written)
+    except OSError:
+        pass
+    return {"printers": devices, "key_configured": bool(local_key()),
+            "hostname": socket.gethostname(), "port": port}
 
 
 class ShareConfig(BaseModel):

@@ -20,6 +20,8 @@ import { commercialMarkup, receiptPreset, rememberPrinterCapabilities, ticketCap
 import { DocumentStyleFields, LabelStyleFields, TicketStyleFields } from "./PrintStyleFields";
 import { priceLabelHtml } from "../lib/labels";
 import { useCompany } from "../context/CompanyContext";
+import { fetchDirectory, remoteLabel } from "../lib/printShare";
+import PrinterSharing from "./PrinterSharing";
 import { useLicense } from "../context/LicenseContext";
 import type {
   CompanySettings,
@@ -329,7 +331,31 @@ export default function PrintingSettings({
     // les files du serveur et jamais les siennes (Canon USB003, ...).
     localApi
       .get<{ devices: PrinterDevice[] }>("/settings/printers")
-      .then((res) => { rememberPrinterCapabilities(res.data.devices); setDevices(res.data.devices); })
+      .then(async (res) => {
+        rememberPrinterCapabilities(res.data.devices);
+        // Remote printers shared by the other postes join the list under the
+        // name « imprimante @ poste » — picking one is all it takes to print
+        // on it, the print path recognises that form.
+        let remote: PrinterDevice[] = [];
+        try {
+          const directory = await fetchDirectory();
+          remote = directory.postes.flatMap((poste) =>
+            poste.printers.map((printer) => ({
+              name: remoteLabel(printer.name, poste.station || poste.hostname || poste.ip),
+              port: `${poste.ip}:${poste.port}`,
+              driver: "",
+              kind: "Réseau",
+              jobs: 0,
+              is_default: false,
+              available: !poste.stale,
+              status: poste.stale ? "Poste déconnecté" : "Connecté",
+            }))
+          );
+        } catch {
+          remote = [];
+        }
+        setDevices([...res.data.devices, ...remote]);
+      })
       .catch((err) => {
         setDevices([]);
         setPrintersError(
@@ -1296,6 +1322,8 @@ export default function PrintingSettings({
           <button className="btn-ghost" onClick={() => printDocument('Document commercial de test', '@page{size:A4;margin:0}body{padding:12mm}table{border-collapse:collapse;width:100%}td,th{padding:8px;border:1px solid #ddd}', documentSample, { printerName: form.documents.printer_name, direct: form.documents.direct_print })}>Tester l'impression</button>
         </div>
       </div>
+
+      <PrinterSharing />
 
       <Modal open={stylePreview !== null} size="compact" onClose={() => setStylePreview(null)} title={stylePreview === 'label' ? 'Aperçu des étiquettes' : 'Aperçu du style commercial'}>
         <iframe title="Aperçu d'impression" sandbox="" className="h-[65vh] w-full border-0" srcDoc={stylePreview === 'label' ? `<style>${labelPrintStyle(form.label)}</style><div class="grid">${labelSample}</div>` : `<style>body{padding:12mm}table{width:100%;border-collapse:collapse}td,th{padding:8px;border:1px solid #ddd}</style>${documentSample}`} />
