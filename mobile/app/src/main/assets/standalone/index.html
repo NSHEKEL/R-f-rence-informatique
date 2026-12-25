@@ -663,10 +663,13 @@ window.setPickCategory = function (cat) {
 function renderPick() {
   const q = $("search").value.trim().toLowerCase();
   const cats = [...new Set(products.map((p) => p.category).filter(Boolean))];
+  // La catégorie sélectionnée a pu disparaître (article modifié ou supprimé) :
+  // sans chip visible pour la désélectionner, le filtre rendrait la caisse aveugle.
+  if (pickCategory && !cats.includes(pickCategory)) pickCategory = "";
   const chipsHost = $("pick-cats");
   if (chipsHost) {
     chipsHost.innerHTML = cats.length === 0 ? "" :
-      cats.map((c) => `<button class="btn-small${pickCategory === c ? "" : " btn-ghost"}" style="border-radius:999px;padding:4px 12px;white-space:nowrap" onclick="setPickCategory(${JSON.stringify(c).replace(/"/g, "&quot;")})">${esc(c)}</button>`).join("");
+      cats.map((c) => `<button class="btn-small${pickCategory === c ? "" : " btn-ghost"}" style="border-radius:999px;padding:4px 12px;white-space:nowrap" data-cat="${esc(c)}" onclick="setPickCategory(this.dataset.cat)">${esc(c)}</button>`).join("");
   }
   const list = products.filter((p) =>
     (!pickCategory || p.category === pickCategory) &&
@@ -687,7 +690,11 @@ $("search").addEventListener("input", renderPick);
 $("search").addEventListener("keydown", (e) => {
   if (e.key !== "Enter") return;
   const q = $("search").value.trim().toLowerCase();
-  const hit = products.find((p) => (p.barcode || "").toLowerCase() === q) || products.find((p) => p.name.toLowerCase().includes(q));
+  // Même périmètre que la grille affichée : un article masqué par le filtre
+  // de catégorie ne doit pas être ajouté à l'aveugle. Le code-barres exact,
+  // lui, reste global : il identifie l'article sans ambiguïté.
+  const visible = products.filter((p) => !pickCategory || p.category === pickCategory);
+  const hit = products.find((p) => (p.barcode || "").toLowerCase() === q) || visible.find((p) => p.name.toLowerCase().includes(q));
   if (hit) { addToCart(hit.id); $("search").value = ""; renderPick(); }
 });
 
