@@ -199,6 +199,7 @@
     <div class="sell-layout">
       <div class="sell-catalog">
         <input id="search" type="search" placeholder="Rechercher un article ou scanner un code…" autocomplete="off">
+        <div id="pick-cats" class="row" style="margin-top:8px;flex-wrap:nowrap;overflow-x:auto;gap:6px"></div>
         <div id="product-pick" class="ptiles"></div>
       </div>
       <div class="sell-cartpanel" id="sell-cartpanel">
@@ -652,9 +653,24 @@ function renderHome() {
 }
 
 /* ---------- sell ---------- */
+let pickCategory = "";
+
+window.setPickCategory = function (cat) {
+  pickCategory = pickCategory === cat ? "" : cat;
+  renderPick();
+};
+
 function renderPick() {
   const q = $("search").value.trim().toLowerCase();
-  const list = products.filter((p) => !q || p.name.toLowerCase().includes(q) || (p.barcode || "").toLowerCase().includes(q));
+  const cats = [...new Set(products.map((p) => p.category).filter(Boolean))];
+  const chipsHost = $("pick-cats");
+  if (chipsHost) {
+    chipsHost.innerHTML = cats.length === 0 ? "" :
+      cats.map((c) => `<button class="btn-small${pickCategory === c ? "" : " btn-ghost"}" style="border-radius:999px;padding:4px 12px;white-space:nowrap" onclick="setPickCategory(${JSON.stringify(c).replace(/"/g, "&quot;")})">${esc(c)}</button>`).join("");
+  }
+  const list = products.filter((p) =>
+    (!pickCategory || p.category === pickCategory) &&
+    (!q || p.name.toLowerCase().includes(q) || (p.barcode || "").toLowerCase().includes(q)));
   const inCart = new Set(cart.map((l) => l.product_id));
   $("product-pick").innerHTML = list.length === 0
     ? `<div class="empty" style="grid-column:1/-1">${products.length === 0 ? "Aucun article pour l'instant — crée le premier dans Mes articles." : "Aucun article ne correspond."}</div>`
@@ -663,7 +679,7 @@ function renderPick() {
         <div class="tname">${esc(p.name)}</div>
         <div>
           <div class="tprice">${fmt(p.price)}</div>
-          <div class="tstock${p.stock <= 0 ? " low" : ""}">Stock : ${p.stock}</div>
+          <div class="tstock${stockIsLow(p) ? " low" : ""}">Stock : ${p.stock}${p.unit ? " " + esc(p.unit) : ""}</div>
         </div>
       </div>`).join("");
 }
@@ -788,7 +804,7 @@ window.editQty = function (index) {
   const real = cart.find((x) => x.product_id === line.product_id && (x.pack_index ?? null) === (line.pack_index ?? null));
   if (!real) return;
   const pack = linePack(real);
-  const unitWord = pack ? esc(pack.name) : "unité";
+  const unitWord = pack ? esc(pack.name) : esc(line.product.unit || "unité");
   openModal(`
     <h2>Quantité — ${esc(line.product.name)}</h2>
     <p class="muted" style="margin-bottom:8px">Fraction ou quantité exacte, en ${unitWord}${pack ? " — ex. 0,5 = la moitié du conditionnement" : ""}.</p>
@@ -1092,6 +1108,10 @@ window.confirmSale = function (payment) {
 };
 
 /* ---------- products ---------- */
+function stockIsLow(p) {
+  return p.min_stock > 0 ? p.stock <= p.min_stock : p.stock <= 0;
+}
+
 function renderProducts() {
   $("product-list").innerHTML = products.length === 0
     ? `<div class="empty">Aucun article. Crée ton premier article avec le bouton ci-dessus.</div>`
@@ -1099,7 +1119,7 @@ function renderProducts() {
       <div class="product" onclick="editProduct(${p.id})">
         <div class="grow">
           <div class="pname">${esc(p.name)}</div>
-          <div class="pmeta">Stock : <span class="${p.stock <= 0 ? "stock-low" : ""}">${p.stock}</span>${p.barcode ? " · " + esc(p.barcode) : ""}</div>
+          <div class="pmeta">${p.category ? esc(p.category) + " · " : ""}Stock : <span class="${stockIsLow(p) ? "stock-low" : ""}">${p.stock}${p.unit ? " " + esc(p.unit) : ""}</span>${stockIsLow(p) && p.stock > 0 ? " ⚠" : ""}${p.cost ? " · achat " + fmt(p.cost) : ""}${p.barcode ? " · " + esc(p.barcode) : ""}</div>
         </div>
         <span class="price">${fmt(p.price)}</span>
       </div>`).join("");
@@ -1113,10 +1133,43 @@ window.editProduct = function (id) {
     <h2>${p ? "Modifier l'article" : "Nouvel article"}</h2>
     <label>Nom</label>
     <input id="ep-name" type="text" value="${esc(p?.name || "")}" placeholder="Ex. Riz 1 kg">
-    <label>Prix de vente (F)</label>
-    <input id="ep-price" type="number" min="0" inputmode="numeric" value="${p ? p.price : ""}">
-    <label>Stock disponible</label>
-    <input id="ep-stock" type="number" min="0" inputmode="numeric" value="${p ? p.stock : ""}">
+    <div class="row">
+      <div class="grow">
+        <label>Prix de vente (F)</label>
+        <input id="ep-price" type="number" min="0" inputmode="numeric" value="${p ? p.price : ""}">
+      </div>
+      <div class="grow">
+        <label>Prix d'achat (F)</label>
+        <input id="ep-cost" type="number" min="0" inputmode="numeric" value="${p && p.cost != null ? p.cost : ""}" placeholder="0">
+      </div>
+    </div>
+    <div class="row">
+      <div class="grow">
+        <label>Stock disponible</label>
+        <input id="ep-stock" type="number" min="0" inputmode="numeric" value="${p ? p.stock : ""}">
+      </div>
+      <div class="grow">
+        <label>Alerte en dessous de</label>
+        <input id="ep-minstock" type="number" min="0" inputmode="numeric" value="${p && p.min_stock != null ? p.min_stock : ""}" placeholder="ex. 5">
+      </div>
+    </div>
+    <div class="row">
+      <div class="grow">
+        <label>Unité de vente</label>
+        <input id="ep-unit" type="text" list="ep-units" value="${esc(p?.unit || "")}" placeholder="pièce, kg, litre…">
+        <datalist id="ep-units">
+          <option value="pièce"></option><option value="kg"></option><option value="litre"></option>
+          <option value="sachet"></option><option value="boîte"></option><option value="mètre"></option>
+        </datalist>
+      </div>
+      <div class="grow">
+        <label>Catégorie</label>
+        <input id="ep-category" type="text" list="ep-cats" value="${esc(p?.category || "")}" placeholder="ex. Boissons">
+        <datalist id="ep-cats">
+          ${[...new Set(products.map((x) => x.category).filter(Boolean))].map((c) => `<option value="${esc(c)}"></option>`).join("")}
+        </datalist>
+      </div>
+    </div>
     <label>Code-barres (facultatif)</label>
     <input id="ep-barcode" type="text" value="${esc(p?.barcode || "")}">
     ${p ? `
@@ -1134,19 +1187,29 @@ window.editProduct = function (id) {
   `);
 };
 
+function productFormFields() {
+  return {
+    name: $("ep-name").value.trim(),
+    price: Math.round(Number($("ep-price").value)),
+    cost: Math.max(0, Math.round(Number($("ep-cost").value) || 0)),
+    stock: Math.max(0, Number($("ep-stock").value) || 0),
+    min_stock: Math.max(0, Math.round(Number($("ep-minstock").value) || 0)),
+    unit: $("ep-unit").value.trim(),
+    category: $("ep-category").value.trim(),
+    barcode: $("ep-barcode").value.trim(),
+  };
+}
+
 window.saveProduct = function (id) {
-  const name = $("ep-name").value.trim();
-  const price = Math.round(Number($("ep-price").value));
-  const stock = Math.max(0, Number($("ep-stock").value) || 0);
-  const barcode = $("ep-barcode").value.trim();
-  if (!name) { toast("Le nom est obligatoire"); return; }
-  if (!(price > 0)) { toast("Le prix doit être supérieur à zéro"); return; }
-  if (barcode && products.some((p) => p.barcode === barcode && p.id !== id)) { toast("Ce code-barres est déjà utilisé"); return; }
+  const f = productFormFields();
+  if (!f.name) { toast("Le nom est obligatoire"); return; }
+  if (!(f.price > 0)) { toast("Le prix doit être supérieur à zéro"); return; }
+  if (f.barcode && products.some((p) => p.barcode === f.barcode && p.id !== id)) { toast("Ce code-barres est déjà utilisé"); return; }
   if (id == null) {
-    products.push({ id: nextIds.product++, name, price, stock, barcode });
+    products.push({ id: nextIds.product++, ...f });
   } else {
     const p = products.find((x) => x.id === id);
-    if (p) Object.assign(p, { name, price, stock, barcode });
+    if (p) Object.assign(p, f);
   }
   persist();
   closeModal();
@@ -1156,17 +1219,18 @@ window.saveProduct = function (id) {
 };
 
 function applyProductForm(p) {
-  const name = $("ep-name") && $("ep-name").value.trim();
-  const price = Math.round(Number($("ep-price") && $("ep-price").value));
-  const stock = Math.max(0, Number($("ep-stock") && $("ep-stock").value) || 0);
-  const barcode = $("ep-barcode") ? $("ep-barcode").value.trim() : "";
-  if (barcode && products.some((x) => x.barcode === barcode && x.id !== p.id)) {
+  const f = productFormFields();
+  if (f.barcode && products.some((x) => x.barcode === f.barcode && x.id !== p.id)) {
     return "Ce code-barres est déjà utilisé par un autre article";
   }
-  if (name) p.name = name;
-  if (price > 0) p.price = price;
-  p.stock = stock;
-  p.barcode = barcode;
+  if (f.name) p.name = f.name;
+  if (f.price > 0) p.price = f.price;
+  p.cost = f.cost;
+  p.stock = f.stock;
+  p.min_stock = f.min_stock;
+  p.unit = f.unit;
+  p.category = f.category;
+  p.barcode = f.barcode;
   return null;
 }
 
@@ -1339,7 +1403,7 @@ window.pickSupplyProduct = function (id) {
   if (!p) return;
   const existing = supplyCart.find((l) => l.product_id === id);
   if (existing) { toast("Déjà dans la liste — ajuste la quantité"); closeModal(); return; }
-  supplyCart.push({ product_id: id, qty: 1, cost: 0 });
+  supplyCart.push({ product_id: id, qty: 1, cost: p.cost || 0 });
   closeModal();
   renderSupplyForm();
 };
