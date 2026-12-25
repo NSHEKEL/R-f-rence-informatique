@@ -725,7 +725,24 @@ window.addUnitToCart = function (id, packIndex) {
   const pack = packIndex != null && product.packs ? product.packs[packIndex] : null;
   const line = cart.find((l) => l.product_id === id && (l.pack_index ?? null) === (packIndex ?? null));
   const added = pack ? pack.qty : 1;
-  if (stockInCart(id) + added > product.stock) { toast("Stock insuffisant : " + product.stock + " en stock"); closeModal(); return; }
+  if (stockInCart(id) + added > product.stock) {
+    // Une unité entière ne rentre plus, mais il peut rester une fraction —
+    // ex. la moitié du dernier kg, ou de quoi faire un demi-carton : on
+    // propose exactement ce reste au lieu de bloquer la vente.
+    const remaining = Math.round((product.stock - stockInCart(id)) * 100) / 100;
+    if (remaining > 0) {
+      const frac = Math.round((remaining / added) * 100) / 100;
+      if (line) line.qty = Math.round((line.qty + frac) * 100) / 100;
+      else cart.push({ product_id: id, qty: frac, pack_index: packIndex ?? null });
+      closeModal();
+      renderCartBar();
+      toast("Il ne reste que " + fmtQty(remaining) + " — vendu en fraction (" + fmtQty(frac) + (pack ? " " + pack.name : "") + ")");
+      return;
+    }
+    toast("Stock insuffisant : " + fmtQty(product.stock) + " en stock");
+    closeModal();
+    return;
+  }
   if (line) line.qty += 1; else cart.push({ product_id: id, qty: 1, pack_index: packIndex ?? null });
   closeModal();
   renderCartBar();
@@ -735,7 +752,10 @@ window.addUnitToCart = function (id, packIndex) {
 function cartLines() {
   return cart.map((l) => ({ ...l, product: products.find((p) => p.id === l.product_id) })).filter((l) => l.product);
 }
-function cartTotal() { return cartLines().reduce((sum, l) => sum + linePrice(l) * l.qty, 0); }
+// Chaque ligne est arrondie au franc : le FCFA n'a pas de centimes, donc le
+// total affiché, la validation du montant reçu et la dette enregistrée sont
+// toujours les mêmes nombres entiers.
+function cartTotal() { return cartLines().reduce((sum, l) => sum + Math.round(linePrice(l) * l.qty), 0); }
 
 function cartLineRow(l, i) {
   return `
@@ -1227,9 +1247,14 @@ window.cancelSale = function (id) {
   const s = sales.find((x) => x.id === id);
   if (!s || s.cancelled) return;
   const repaid = salePayments(id) + (s.paid || 0);
-  const collected = s.customer_id ? repaid : s.total;
+  const inCash = !s.pay || s.pay === "Espèces";
+  // Une vente mobile money ou carte n'a jamais mis d'argent dans le tiroir :
+  // son remboursement repart par le même canal, pas en espèces. Les acomptes
+  // et remboursements de crédit restent comptés comme avant (espèces).
+  const collected = s.customer_id ? repaid : (inCash ? s.total : 0);
   let warn = "Annuler cette vente ? Les quantités reviennent en stock.";
   if (collected > 0) warn += " " + fmt(collected) + " encaissés seront comptés comme restitués au client (sortie de caisse).";
+  else if (!s.customer_id && s.pay && s.pay !== "Espèces") warn += " Le remboursement se fait par " + s.pay + ", rien ne sort de la caisse.";
   if (!confirm(warn)) return;
   s.cancelled = true;
   if (collected > 0) {
@@ -2068,7 +2093,12 @@ function tillCashSince(ts) {
   });
   // Les ventes annulées comptent aussi : l'argent encaissé est bien entré en
   // caisse, et sa restitution est déjà tracée par le paiement négatif.
-  const cashSales = sales.filter((s) => !s.customer_id && s.ts >= ts).reduce((sum, s) => sum + s.total - (depositBySale[s.id] || 0), 0);
+  // Seul l'argent réellement entré dans le tiroir compte : espèces (ou les
+  // ventes sans moyen enregistré, écrites avant les moyens de paiement — le
+  // comptant était alors le seul mode). Mobile money, carte, chèque et
+  // virement n'entrent jamais dans le tiroir.
+  const isCashSale = (s) => !s.pay || s.pay === "Espèces";
+  const cashSales = sales.filter((s) => !s.customer_id && isCashSale(s) && s.ts >= ts).reduce((sum, s) => sum + s.total - (depositBySale[s.id] || 0), 0);
   const creditPaid = sales.filter((s) => s.customer_id && s.ts >= ts).reduce((sum, s) => sum + Math.max(0, (s.paid || 0) - (depositBySale[s.id] || 0)), 0);
   const repaid = payments.filter((p) => p.ts >= ts).reduce((sum, p) => sum + p.amount, 0);
   const deposits = orders.filter((o) => o.deposit && o.ts >= ts).reduce((sum, o) => sum + o.deposit, 0);
