@@ -703,6 +703,7 @@ function lineName(l) {
 function stockInCart(productId) {
   return cart.filter((l) => l.product_id === productId).reduce((sum, l) => sum + lineUnits(l), 0);
 }
+const STOCK_EPS = 1e-6;
 
 window.addToCart = function (id) {
   const product = products.find((p) => p.id === id);
@@ -731,8 +732,12 @@ window.addUnitToCart = function (id, packIndex) {
     // propose exactement ce reste au lieu de bloquer la vente.
     const remaining = Math.round((product.stock - stockInCart(id)) * 100) / 100;
     if (remaining > 0) {
-      const frac = Math.round((remaining / added) * 100) / 100;
-      if (line) line.qty = Math.round((line.qty + frac) * 100) / 100;
+      // Fraction exacte du reste : arrondir le quotient pourrait dépasser le
+      // stock (rejeté à l'encaissement), laisser du stock derrière, ou même
+      // tomber à zéro. La comparaison de stock tolère la poussière flottante.
+      const frac = remaining / added;
+      if (frac <= 0) { toast("Stock insuffisant"); closeModal(); return; }
+      if (line) line.qty += frac;
       else cart.push({ product_id: id, qty: frac, pack_index: packIndex ?? null });
       closeModal();
       renderCartBar();
@@ -755,7 +760,7 @@ function cartLines() {
 // Chaque ligne est arrondie au franc : le FCFA n'a pas de centimes, donc le
 // total affiché, la validation du montant reçu et la dette enregistrée sont
 // toujours les mêmes nombres entiers.
-function cartTotal() { return cartLines().reduce((sum, l) => sum + Math.round(linePrice(l) * l.qty), 0); }
+function cartTotal() { return cartLines().reduce((sum, l) => sum + Math.round(linePrice(l) * l.qty + 1e-9), 0); }
 
 function cartLineRow(l, i) {
   return `
@@ -814,7 +819,7 @@ window.applyQty = function (index) {
   } else {
     const pack = linePack(real);
     const others = cart.filter((l) => l !== real && l.product_id === real.product_id).reduce((sum, l) => sum + lineUnits(l), 0);
-    if (others + value * (pack ? pack.qty : 1) > line.product.stock) {
+    if (others + value * (pack ? pack.qty : 1) > line.product.stock + STOCK_EPS) {
       toast("Stock insuffisant : " + line.product.stock + " en stock");
       return;
     }
@@ -864,7 +869,7 @@ window.bumpQty = function (index, delta) {
   const next = real.qty + delta;
   const pack = linePack(real);
   if (next <= 0) { cart = cart.filter((l) => l !== real); }
-  else if (delta > 0 && stockInCart(real.product_id) + (pack ? pack.qty : 1) > line.product.stock) { toast("Stock insuffisant"); return; }
+  else if (delta > 0 && stockInCart(real.product_id) + (pack ? pack.qty : 1) > line.product.stock + STOCK_EPS) { toast("Stock insuffisant"); return; }
   else real.qty = next;
   const modalOpen = !$("modal").classList.contains("hidden");
   renderCartBar();
@@ -992,7 +997,7 @@ function cartShortage(lines) {
   lines.forEach((l) => { need[l.product_id] = (need[l.product_id] || 0) + lineUnits(l); });
   return lines.find((l) => {
     const p = products.find((x) => x.id === l.product_id);
-    return p && need[l.product_id] > p.stock;
+    return p && need[l.product_id] > p.stock + STOCK_EPS;
   });
 }
 function saleLineFrom(l) {
@@ -2100,7 +2105,18 @@ function tillCashSince(ts) {
   const isCashSale = (s) => !s.pay || s.pay === "Espèces";
   const cashSales = sales.filter((s) => !s.customer_id && isCashSale(s) && s.ts >= ts).reduce((sum, s) => sum + s.total - (depositBySale[s.id] || 0), 0);
   const creditPaid = sales.filter((s) => s.customer_id && s.ts >= ts).reduce((sum, s) => sum + Math.max(0, (s.paid || 0) - (depositBySale[s.id] || 0)), 0);
-  const repaid = payments.filter((p) => p.ts >= ts).reduce((sum, p) => sum + p.amount, 0);
+  // Un remboursement (paiement négatif) d'une vente non-espèces ne sort pas
+  // d'espèces — y compris ceux écrits avant ce correctif, sinon la caisse
+  // afficherait un excédent imaginaire.
+  const payBySale = {};
+  sales.forEach((s) => { payBySale[s.id] = { pay: s.pay, customer: Boolean(s.customer_id) }; });
+  const repaid = payments.filter((p) => p.ts >= ts).reduce((sum, p) => {
+    if (p.amount < 0) {
+      const sale = payBySale[p.sale_id];
+      if (sale && !sale.customer && sale.pay && sale.pay !== "Espèces") return sum;
+    }
+    return sum + p.amount;
+  }, 0);
   const deposits = orders.filter((o) => o.deposit && o.ts >= ts).reduce((sum, o) => sum + o.deposit, 0);
   const spent = expenses.filter((e) => e.ts >= ts).reduce((sum, e) => sum + e.amount, 0);
   return { inCash: cashSales + creditPaid + repaid + deposits, out: spent, cashSales, creditPaid, repaid };
