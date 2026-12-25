@@ -520,6 +520,10 @@ function persist(skipSync) {
 /* ---------- helpers ---------- */
 const fmt = (n) => new Intl.NumberFormat("fr-FR", { maximumFractionDigits: 0 }).format(Math.round(n)) + " F";
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const fmtQty = (n) => {
+  const r = Math.round(n * 100) / 100;
+  return Number.isInteger(r) ? String(r) : String(r).replace(".", ",");
+};
 const $ = (id) => document.getElementById(id);
 
 function toast(text) {
@@ -738,15 +742,69 @@ function cartLineRow(l, i) {
     <div class="sale-line row">
       <div class="grow">
         <div class="pname">${esc(lineName(l))}</div>
-        <div class="pmeta">${fmt(linePrice(l))} × ${l.qty} = <b>${fmt(linePrice(l) * l.qty)}</b></div>
+        <div class="pmeta">${fmt(linePrice(l))} × ${fmtQty(l.qty)} = <b>${fmt(linePrice(l) * l.qty)}</b></div>
       </div>
       <div class="qty-ctl">
         <button onclick="bumpQty(${i},-1)">−</button>
-        <b>${l.qty}</b>
+        <b onclick="editQty(${i})" style="cursor:pointer;border-bottom:2px dotted var(--brand);padding:0 2px" title="Toucher pour une fraction ou une quantité exacte">${fmtQty(l.qty)}</b>
         <button onclick="bumpQty(${i},1)">+</button>
       </div>
     </div>`;
 }
+
+/* quantité exacte ou fraction (½, ¼…) — vaut aussi pour diviser un conditionnement */
+window.editQty = function (index) {
+  const lines = cartLines();
+  const line = lines[index];
+  if (!line) return;
+  const real = cart.find((x) => x.product_id === line.product_id && (x.pack_index ?? null) === (line.pack_index ?? null));
+  if (!real) return;
+  const pack = linePack(real);
+  const unitWord = pack ? esc(pack.name) : "unité";
+  openModal(`
+    <h2>Quantité — ${esc(line.product.name)}</h2>
+    <p class="muted" style="margin-bottom:8px">Fraction ou quantité exacte, en ${unitWord}${pack ? " — ex. 0,5 = la moitié du conditionnement" : ""}.</p>
+    <div class="row" style="margin-bottom:6px">
+      <button class="btn btn-ghost grow" onclick="setQtyPreset(${index},0.25)">¼</button>
+      <button class="btn btn-ghost grow" onclick="setQtyPreset(${index},0.5)">½</button>
+      <button class="btn btn-ghost grow" onclick="setQtyPreset(${index},0.75)">¾</button>
+    </div>
+    <label>Quantité exacte</label>
+    <input id="eq-value" type="number" min="0" step="0.01" inputmode="decimal" value="${real.qty}">
+    <button class="btn btn-primary" style="margin-top:12px" onclick="applyQty(${index})">Appliquer</button>
+  `);
+  setTimeout(() => { const el = $("eq-value"); if (el) { el.focus(); el.select(); } }, 80);
+};
+
+window.setQtyPreset = function (index, value) {
+  const el = $("eq-value");
+  if (el) { el.value = value; applyQty(index); }
+};
+
+window.applyQty = function (index) {
+  const lines = cartLines();
+  const line = lines[index];
+  if (!line) return;
+  const real = cart.find((x) => x.product_id === line.product_id && (x.pack_index ?? null) === (line.pack_index ?? null));
+  if (!real) return;
+  let value = Number(String($("eq-value").value).replace(",", ".")) || 0;
+  value = Math.round(value * 100) / 100;
+  if (value <= 0) {
+    cart = cart.filter((l) => l !== real);
+  } else {
+    const pack = linePack(real);
+    const others = cart.filter((l) => l !== real && l.product_id === real.product_id).reduce((sum, l) => sum + lineUnits(l), 0);
+    if (others + value * (pack ? pack.qty : 1) > line.product.stock) {
+      toast("Stock insuffisant : " + line.product.stock + " en stock");
+      return;
+    }
+    real.qty = value;
+  }
+  closeModal();
+  renderCartBar();
+  const panelVisible = window.getComputedStyle($("sell-cartpanel")).display !== "none";
+  if (!panelVisible && cartLines().length > 0) $("cart-open").click();
+};
 
 function renderCartPanel() {
   const panel = $("cp-lines");
@@ -802,25 +860,95 @@ $("cart-clear").addEventListener("click", () => {
   toast("Panier vidé");
 });
 
+const PAY_METHODS = ["Espèces", "Mobile Money", "Carte bancaire", "Chèque", "Virement", "Crédit"];
+const PAY_TINTS = {
+  "Espèces": "#059669", "Mobile Money": "#ea580c", "Carte bancaire": "#2563eb",
+  "Chèque": "#7c3aed", "Virement": "#0d9488", "Crédit": "#b91c1c",
+};
+let payMethod = "Espèces";
+
+function checkoutTotals() {
+  const discount = Math.max(0, Math.round(Number(($("ck-discount") || {}).value) || 0));
+  const gross = cartTotal();
+  const total = Math.max(0, gross - Math.min(discount, gross));
+  return { discount: Math.min(discount, gross), gross, total };
+}
+
+function refreshCheckout() {
+  const t = checkoutTotals();
+  $("ck-total").textContent = fmt(t.total);
+  const cash = payMethod === "Espèces";
+  $("ck-cash").classList.toggle("hidden", !cash);
+  if (cash) {
+    const received = Math.max(0, Math.round(Number($("ck-received").value) || 0));
+    const change = received - t.total;
+    const enough = received >= t.total;
+    $("ck-change-label").textContent = change >= 0 ? "Monnaie à rendre" : "Reste à payer";
+    const el = $("ck-change");
+    el.textContent = fmt(Math.abs(change));
+    el.style.color = change >= 0 ? "#059669" : "#b91c1c";
+  }
+  document.querySelectorAll(".pay-btn").forEach((b) => {
+    const active = b.dataset.pay === payMethod;
+    b.style.opacity = active ? "1" : ".55";
+    b.style.boxShadow = active ? "0 0 0 2px #0f172a" : "none";
+  });
+  $("ck-confirm").textContent = payMethod === "Crédit" ? "Continuer — choisir le client" : "Confirmer — " + fmt(t.total);
+}
+
+window.pickPay = function (method) {
+  payMethod = method;
+  refreshCheckout();
+};
+
 $("checkout").addEventListener("click", () => {
   const lines = cartLines();
   if (lines.length === 0) return;
-  const total = cartTotal();
+  payMethod = "Espèces";
   openModal(`
     <h2>Encaisser</h2>
-    ${lines.map((l) => `<div class="sale-line row"><div class="grow pname">${esc(lineName(l))} × ${l.qty}</div><b>${fmt(linePrice(l) * l.qty)}</b></div>`).join("")}
-    <div class="total-row" style="margin:12px 0"><span>Total à payer</span><span class="big">${fmt(total)}</span></div>
-    <div class="row">
-      <button class="btn btn-primary grow" onclick="confirmSale()">Comptant</button>
-      <button class="btn btn-ghost grow" onclick="creditSaleForm()">À crédit</button>
+    ${lines.map((l) => `<div class="sale-line row"><div class="grow pname">${esc(lineName(l))} × ${fmtQty(l.qty)}</div><b>${fmt(linePrice(l) * l.qty)}</b></div>`).join("")}
+    <div class="total-row" style="margin-top:10px"><span class="muted">Sous-total</span><b>${fmt(cartTotal())}</b></div>
+    <label>Remise (F) — 0 si aucune</label>
+    <input id="ck-discount" type="number" min="0" inputmode="numeric" value="0">
+    <div class="total-row" style="margin:10px 0"><span>Total à payer</span><span class="big" id="ck-total">${fmt(cartTotal())}</span></div>
+    <label>Moyen de paiement</label>
+    <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px" id="ck-methods">
+      ${PAY_METHODS.map((m) => `<button class="btn pay-btn" data-pay="${m}" style="background:${PAY_TINTS[m]};color:#fff;font-size:12px;padding:10px 4px" onclick="pickPay('${m}')">${m === "Crédit" ? "Crédit" : m}</button>`).join("")}
     </div>
+    <div id="ck-cash" style="margin-top:10px">
+      <label>Montant reçu (F)</label>
+      <input id="ck-received" type="number" min="0" inputmode="numeric" placeholder="0">
+      <div class="total-row" style="margin-top:6px"><span class="muted" id="ck-change-label">Monnaie à rendre</span><span class="big" id="ck-change">0 F</span></div>
+    </div>
+    <button class="btn btn-primary" id="ck-confirm" style="margin-top:14px">Confirmer</button>
   `);
+  $("ck-discount").addEventListener("input", refreshCheckout);
+  $("ck-received").addEventListener("input", refreshCheckout);
+  $("ck-confirm").addEventListener("click", confirmCheckout);
+  refreshCheckout();
+  setTimeout(() => { const el = $("ck-received"); if (el) el.focus(); }, 80);
 });
 
-window.creditSaleForm = function () {
-  const total = cartTotal();
+function confirmCheckout() {
+  const t = checkoutTotals();
+  if (payMethod === "Crédit") { creditSaleForm(t.discount); return; }
+  if (payMethod === "Espèces") {
+    const received = Math.max(0, Math.round(Number($("ck-received").value) || 0));
+    if (received < t.total) { toast("Montant reçu insuffisant — il manque " + fmt(t.total - received)); return; }
+    confirmSale({ method: payMethod, discount: t.discount, received, change: received - t.total });
+    return;
+  }
+  confirmSale({ method: payMethod, discount: t.discount, received: t.total, change: 0 });
+}
+
+let lastCreditDiscount = 0;
+window.creditSaleForm = function (discount) {
+  lastCreditDiscount = discount || 0;
+  const total = Math.max(0, cartTotal() - (discount || 0));
   openModal(`
     <h2>Vente à crédit — ${fmt(total)}</h2>
+    ${discount ? `<p class="muted" style="margin-bottom:4px">Remise de ${fmt(discount)} déjà déduite.</p>` : ""}
     <label>Client</label>
     <select id="cs-customer">
       <option value="">— Nouveau client —</option>
@@ -860,7 +988,7 @@ window.confirmCreditSale = function () {
     closeModal();
     return;
   }
-  const total = cartTotal();
+  const total = Math.max(0, cartTotal() - (lastCreditDiscount || 0));
   let paid = Math.round(Number($("cs-paid").value) || 0);
   if (paid < 0) paid = 0;
   if (paid > total) { toast("Le montant payé dépasse le total"); return; }
@@ -884,6 +1012,8 @@ window.confirmCreditSale = function () {
     seller: currentUser ? currentUser.name : "",
     customer_id: customerId,
     paid,
+    pay: "Crédit",
+    discount: lastCreditDiscount || 0,
   };
   lines.forEach((l) => { l.product.stock = Math.max(0, l.product.stock - lineUnits(l)); });
   sales.unshift(sale);
@@ -896,7 +1026,7 @@ window.confirmCreditSale = function () {
   toast(rest > 0 ? "Vente à crédit — reste " + fmt(rest) : "Vente enregistrée");
 };
 
-window.confirmSale = function () {
+window.confirmSale = function (payment) {
   const lines = cartLines();
   if (lines.length === 0) { closeModal(); return; }
   const short = cartShortage(lines);
@@ -905,14 +1035,19 @@ window.confirmSale = function () {
     closeModal();
     return;
   }
+  const discount = payment ? payment.discount || 0 : 0;
   const sale = {
     id: nextIds.sale++,
     ts: Date.now(),
     lines: lines.map(saleLineFrom),
-    total: cartTotal(),
+    total: Math.max(0, cartTotal() - discount),
     cancelled: false,
     op: uuid(),
     seller: currentUser ? currentUser.name : "",
+    pay: payment ? payment.method : "Espèces",
+    discount,
+    received: payment ? payment.received : undefined,
+    change: payment ? payment.change : undefined,
   };
   lines.forEach((l) => { l.product.stock = Math.max(0, l.product.stock - lineUnits(l)); });
   sales.unshift(sale);
@@ -921,7 +1056,8 @@ window.confirmSale = function () {
   closeModal();
   renderCartBar();
   renderPick();
-  toast("Vente enregistrée — " + fmt(sale.total));
+  const changeMsg = sale.change > 0 ? " — monnaie " + fmt(sale.change) : "";
+  toast("Vente enregistrée — " + fmt(sale.total) + changeMsg);
 };
 
 /* ---------- products ---------- */
@@ -1064,7 +1200,7 @@ function renderSales() {
         <div class="product" onclick="openSale(${s.id})">
           <div class="grow">
             <div class="pname">Vente n°${s.id} — ${s.lines.reduce((sum, l) => sum + l.qty, 0)} article(s)</div>
-            <div class="pmeta">${when}${s.customer_id ? " · à crédit" : ""}${s.cancelled ? ' · <span class="stock-low">Annulée</span>' : ""}</div>
+            <div class="pmeta">${when}${s.pay ? " · " + esc(s.pay) : ""}${s.cancelled ? ' · <span class="stock-low">Annulée</span>' : ""}</div>
           </div>
           <span class="price">${fmt(s.total)}</span>
         </div>`;
@@ -1078,8 +1214,10 @@ window.openSale = function (id) {
   openModal(`
     <h2>Vente n°${s.id}</h2>
     <p class="muted" style="margin-bottom:8px">${d.toLocaleDateString("fr-FR")} ${d.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" })}</p>
-    ${s.lines.map((l) => `<div class="sale-line row"><div class="grow pname">${esc(l.name)} × ${l.qty}</div><b>${fmt(l.price * l.qty)}</b></div>`).join("")}
+    ${s.lines.map((l) => `<div class="sale-line row"><div class="grow pname">${esc(l.name)} × ${fmtQty(l.qty)}</div><b>${fmt(l.price * l.qty)}</b></div>`).join("")}
+    ${s.discount ? `<div class="total-row" style="margin-top:8px"><span class="muted">Remise</span><span>− ${fmt(s.discount)}</span></div>` : ""}
     <div class="total-row" style="margin-top:12px"><span class="muted">Total</span><span class="big">${fmt(s.total)}</span></div>
+    ${s.pay ? `<p class="muted" style="margin-top:4px">Payé en <b>${esc(s.pay)}</b>${s.received != null && s.pay === "Espèces" ? " — reçu " + fmt(s.received) + (s.change ? ", monnaie " + fmt(s.change) : "") : ""}</p>` : ""}
     ${!s.cancelled ? `<button class="btn btn-danger" style="width:100%;margin-top:12px" onclick="cancelSale(${s.id})">Annuler la vente (remet le stock)</button>` : `<p class="stock-low" style="margin-top:10px">Vente annulée — le stock a été remis.</p>`}
   `);
 };
