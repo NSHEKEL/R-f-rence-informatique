@@ -626,6 +626,15 @@ def sync(payload: SyncRequest, request: Request, db: Session = Depends(get_db)):
         installation.version = payload.version
     if payload.users_count:
         installation.users_count = payload.users_count
+    client = installation.client
+    # « EasyGest » is the untouched default of the shop settings: it carries
+    # no information, so it neither writes nor protects a name.
+    generic = {"", "Client EasyGest", "EasyGest"}
+    if (
+        payload.company.strip() not in generic
+        and client.company.strip() in generic
+    ):
+        client.company = payload.company.strip()
     db.commit()
 
     license_ = (
