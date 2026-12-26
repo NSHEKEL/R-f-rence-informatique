@@ -715,7 +715,7 @@ function renderDrawer() {
     ${drawerItem("💵", "ico-teal", "Caisse", "Ouvrir & fermer la journée", "till", true)}
     ${drawerItem("👥", "ico-orange", "Équipe", "Utilisateurs & droits", "teamscreen", true)}
     <div class="dsection">Configurations</div>
-    ${drawerItem("🖨️", "ico-blue", "Imprimante thermique", "Bluetooth ESC/POS 58 & 80 mm · ticket de test", "printer")}
+    ${drawerItem("🖨️", "ico-blue", "Imprimante thermique", "Bluetooth ESC/POS 58 & 80 mm · ticket de test", "printer", true)}
     ${drawerItem("⚙️", "ico-teal", "Réglages", "Boutique, sauvegarde & suivi à distance", "settings", true)}
   `;
   applyPermissions();
@@ -862,7 +862,12 @@ function escposReceipt(sale) {
   const d = new Date(sale.ts);
   center(d.toLocaleDateString("fr-FR") + " " + d.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" }));
   if (sale.seller) center("Vendeur : " + sale.seller);
-  center("Vente n°" + sale.id);
+  center("Vente no" + sale.id);
+  if (sale.cancelled) {
+    push(0x1b, 0x45, 1);
+    center("* * *  ANNULEE  * * *");
+    push(0x1b, 0x45, 0);
+  }
   line(sep);
   push(0x1b, 0x61, 0); // aligné à gauche
   (sale.lines || []).forEach((l) => {
@@ -879,6 +884,17 @@ function escposReceipt(sale) {
   if (sale.received != null && sale.received > 0) {
     cols("Recu", fmt(sale.received));
     if (sale.change != null && sale.change > 0) cols("Monnaie", fmt(sale.change));
+  }
+  // Ventes à crédit et commandes : l'acompte est rangé dans `paid`, pas dans
+  // `received` — sans ces lignes le ticket ne dit rien de ce qui a été versé.
+  if (sale.paid != null && sale.paid > 0) {
+    cols("Paye", fmt(sale.paid));
+    const reste = sale.total - sale.paid;
+    if (reste > 0) {
+      push(0x1b, 0x45, 1);
+      cols("RESTE A PAYER", fmt(reste));
+      push(0x1b, 0x45, 0);
+    }
   }
   line(sep);
   push(0x1b, 0x61, 1);
@@ -1413,6 +1429,7 @@ window.confirmCreditSale = function () {
   renderPick();
   const rest = total - paid;
   toast(rest > 0 ? "Vente à crédit — reste " + fmt(rest) : "Vente enregistrée");
+  autoPrintSale(sale);
 };
 
 window.confirmSale = function (payment) {
@@ -1447,13 +1464,17 @@ window.confirmSale = function (payment) {
   renderPick();
   const changeMsg = sale.change > 0 ? " — monnaie " + fmt(sale.change) : "";
   toast("Vente enregistrée — " + fmt(sale.total) + changeMsg);
-  // Impression automatique : seulement si l'imprimante est activée et branchée
-  // dans Configurations — l'encaissement lui-même ne dépend jamais d'elle.
+  autoPrintSale(sale);
+};
+
+// Impression automatique : seulement si l'imprimante est activée et branchée
+// dans Configurations — l'encaissement lui-même ne dépend jamais d'elle.
+function autoPrintSale(sale) {
   const prCfg = printerCfg();
   if (prCfg.enabled && prCfg.autoprint && prCfg.address) {
     printReceipt(sale);
   }
-};
+}
 
 /* ---------- products ---------- */
 function stockIsLow(p) {
@@ -2625,7 +2646,7 @@ function applyPermissions() {
   document.querySelectorAll("[data-owner-only]").forEach((el) => {
     el.style.display = hide ? "none" : "";
   });
-  if (hide && ["stats", "treasury", "teamscreen", "settings", "inventory", "till"].includes(screen)) go("home");
+  if (hide && ["stats", "treasury", "teamscreen", "settings", "inventory", "till", "printer"].includes(screen)) go("home");
 }
 
 function renderTeam() {
