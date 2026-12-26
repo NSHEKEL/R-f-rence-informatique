@@ -11,7 +11,7 @@ android {
         minSdk 24
         targetSdk 34
         versionCode 21875
-        versionName "2.18.84"
+        versionName "2.18.85"
     }
 
     buildFeatures {
