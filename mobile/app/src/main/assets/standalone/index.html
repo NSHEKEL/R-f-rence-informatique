@@ -91,10 +91,38 @@
     .sell-cartpanel .cp-lines { flex:1; overflow-y:auto; min-height:80px; }
     .cartbar { display:none !important; }
   }
+
+/* ---------- menu latéral ---------- */
+.drawer { position:fixed; inset:0; z-index:50; visibility:hidden; }
+.drawer.open { visibility:visible; }
+.drawer .scrim { position:absolute; inset:0; background:rgba(15,23,42,.45); opacity:0; transition:opacity .2s; }
+.drawer.open .scrim { opacity:1; }
+.drawer .panel { position:absolute; top:0; bottom:0; left:0; width:300px; max-width:85vw; background:var(--bg,#f4f6fb); transform:translateX(-105%); transition:transform .22s ease-out; overflow-y:auto; box-shadow:2px 0 18px rgba(0,0,0,.18); }
+.drawer.open .panel { transform:none; }
+.drawer .dhead { background:linear-gradient(135deg,var(--brand),#173ea5); color:#fff; padding:18px 16px 14px; }
+.drawer .dhead .dshop { font-weight:800; font-size:17px; margin-top:6px; }
+.dsection { font-size:11px; font-weight:700; letter-spacing:.07em; color:var(--muted); padding:16px 16px 6px; text-transform:uppercase; }
+.ditem { display:flex; align-items:center; gap:12px; padding:10px 16px; cursor:pointer; background:transparent; border:none; width:100%; text-align:left; font:inherit; }
+.ditem:active { background:#e2e8f0; }
+.ditem .di { width:34px; height:34px; border-radius:10px; display:flex; align-items:center; justify-content:center; font-size:16px; flex-shrink:0; }
+.ditem .dgrow { flex:1; min-width:0; }
+.ditem .dt { font-weight:600; font-size:14px; color:var(--ink,#0f172a); }
+.ditem .ds { font-size:11px; color:var(--muted); margin-top:1px; }
+.ditem .chev { color:#94a3b8; font-weight:700; }
+.ditem.active { background:#dbeafe; }
+.printer-row { display:flex; align-items:center; justify-content:space-between; padding:10px 0; border-bottom:1px solid var(--line); }
+.printer-row:last-child { border-bottom:none; }
+.switch { position:relative; width:44px; height:24px; flex-shrink:0; }
+.switch input { opacity:0; width:0; height:0; }
+.switch .sl { position:absolute; inset:0; background:#cbd5e1; border-radius:999px; transition:.2s; cursor:pointer; }
+.switch .sl:before { content:""; position:absolute; width:18px; height:18px; left:3px; top:3px; background:#fff; border-radius:50%; transition:.2s; }
+.switch input:checked + .sl { background:var(--brand); }
+.switch input:checked + .sl:before { transform:translateX(20px); }
 </style>
 </head>
 <body>
 <header>
+  <button class="back" id="hamburger" style="margin-right:4px" onclick="openDrawer()" title="Menu">☰</button>
   <button class="back hidden" id="back">←</button>
   <div style="flex:1">
     <h1 id="shop-name">Ma boutique</h1>
@@ -382,7 +410,53 @@
       <div id="sync-box"></div>
     </div>
   </section>
+
+  <!-- ================= IMPRIMANTE ================= -->
+  <section id="screen-printer" class="hidden">
+    <div class="card">
+      <h2>Imprimante thermique Bluetooth</h2>
+      <div id="printer-bridge-status"></div>
+      <div class="printer-row" style="margin-top:10px">
+        <div class="grow">
+          <div class="pname">Imprimer les tickets</div>
+          <div class="pmeta">Active la sortie ticket sur ce téléphone</div>
+        </div>
+        <label class="switch"><input type="checkbox" id="pr-enabled" onchange="setPrinterOpt('enabled',this.checked)"><span class="sl"></span></label>
+      </div>
+      <div class="printer-row">
+        <div class="grow">
+          <div class="pname">Imprimante</div>
+          <div class="pmeta" id="printer-current">Aucune choisie</div>
+        </div>
+        <button class="btn btn-ghost btn-small" onclick="pickPrinterDevice()">Choisir</button>
+      </div>
+      <div class="printer-row">
+        <div class="grow">
+          <div class="pname">Largeur du papier</div>
+          <div class="pmeta">58 mm = 32 caractères · 80 mm = 48 caractères</div>
+        </div>
+        <div class="row" style="gap:6px">
+          <button class="btn btn-small" id="pr-w32" onclick="setPrinterWidth(32)">58 mm</button>
+          <button class="btn btn-small" id="pr-w48" onclick="setPrinterWidth(48)">80 mm</button>
+        </div>
+      </div>
+      <div class="printer-row">
+        <div class="grow">
+          <div class="pname">Impression automatique</div>
+          <div class="pmeta">Le ticket part tout seul après chaque encaissement</div>
+        </div>
+        <label class="switch"><input type="checkbox" id="pr-autoprint" onchange="setPrinterOpt('autoprint',this.checked)"><span class="sl"></span></label>
+      </div>
+      <button class="btn btn-primary" style="width:100%;margin-top:14px" onclick="printTestTicket()">Imprimer un ticket de test</button>
+      <p class="muted" style="margin-top:10px;font-size:12px">L'imprimante doit d'abord être <b>appairée</b> dans les réglages Bluetooth du téléphone, comme un casque ou un kit mains libres.</p>
+    </div>
+  </section>
 </main>
+
+<div class="drawer hidden" id="drawer">
+  <div class="scrim" onclick="closeDrawer()"></div>
+  <div class="panel" id="drawer-panel"></div>
+</div>
 
 <div class="cartbar hidden" id="cartbar">
   <div class="cartbar-inner">
@@ -561,12 +635,13 @@ const TITLES = {
   teamscreen: "Équipe",
   till: "Caisse",
   settings: "Réglages",
+  printer: "Imprimante",
 };
 let screen = "home";
 
 function go(name) {
   screen = name;
-  ["home", "sell", "products", "sales", "stats", "supplies", "supplynew", "credits", "quotes", "quotenew", "orders", "ordernew", "treasury", "inventory", "teamscreen", "till", "settings"].forEach((s) => $("screen-" + s).classList.toggle("hidden", s !== name));
+  ["home", "sell", "products", "sales", "stats", "supplies", "supplynew", "credits", "quotes", "quotenew", "orders", "ordernew", "treasury", "inventory", "teamscreen", "till", "settings", "printer"].forEach((s) => $("screen-" + s).classList.toggle("hidden", s !== name));
   $("back").classList.toggle("hidden", name === "home");
   $("screen-sub").textContent = TITLES[name] || "";
   window.__easygestMobileAtHome = name === "home";
@@ -590,9 +665,269 @@ function go(name) {
   if (name === "till") renderTill();
   applyPermissions();
   if (name === "settings") renderSettings();
+  if (name === "printer") renderPrinterScreen();
 }
 window.go = go;
 $("back").addEventListener("click", () => go(screen === "supplynew" ? "supplies" : screen === "quotenew" ? "quotes" : screen === "ordernew" ? "orders" : "home"));
+
+/* ---------- menu latéral ---------- */
+window.openDrawer = function () {
+  renderDrawer();
+  $("drawer").classList.remove("hidden");
+  requestAnimationFrame(() => $("drawer").classList.add("open"));
+};
+window.closeDrawer = function () {
+  $("drawer").classList.remove("open");
+  setTimeout(() => $("drawer").classList.add("hidden"), 220);
+};
+window.drawerGo = function (name) {
+  closeDrawer();
+  setTimeout(() => go(name), 120);
+};
+
+function drawerItem(icon, cls, title, sub, target, ownerOnly) {
+  return `<button class="ditem${screen === target ? " active" : ""}" onclick="drawerGo('${target}')"${ownerOnly ? " data-owner-only" : ""}>
+    <div class="di ${cls}">${icon}</div>
+    <div class="dgrow"><div class="dt">${title}</div><div class="ds">${sub}</div></div>
+    <div class="chev">›</div>
+  </button>`;
+}
+
+function renderDrawer() {
+  $("drawer-panel").innerHTML = `
+    <div class="dhead">
+      <div style="font-size:26px">🏪</div>
+      <div class="dshop">${esc(cfg ? cfg.name : "Ma boutique")}</div>
+      <div style="font-size:12px;opacity:.85">${currentUser ? "Connecté : " + esc(currentUser.name) : "Mode autonome"}</div>
+    </div>
+    <div class="dsection">Menu</div>
+    ${drawerItem("📊", "ico-violet", "Tableau de bord", "Performances du jour", "home")}
+    ${drawerItem("🧾", "ico-green", "Vendre", "Panier & encaissement", "sell")}
+    ${drawerItem("📦", "ico-blue", "Mes articles", "Catalogue, prix & stock", "products")}
+    ${drawerItem("🧮", "ico-amber", "Ventes", "Historique & annulations", "sales")}
+    ${drawerItem("📈", "ico-violet", "Statistiques", "Rapports & analyses", "stats", true)}
+    ${drawerItem("🚚", "ico-rose", "Approvisionnement", "Entrées de stock", "supplies")}
+    ${drawerItem("🤝", "ico-amber", "Crédits", "Dettes clients", "credits")}
+    ${drawerItem("📝", "ico-blue", "Devis & proforma", "Offres clients", "quotes")}
+    ${drawerItem("📋", "ico-green", "Commandes", "Acomptes & livraisons", "orders")}
+    ${drawerItem("💰", "ico-violet", "Trésorerie", "Caisse & dépenses", "treasury", true)}
+    ${drawerItem("🧾", "ico-teal", "Inventaire", "Compter & corriger le stock", "inventory")}
+    ${drawerItem("💵", "ico-teal", "Caisse", "Ouvrir & fermer la journée", "till", true)}
+    ${drawerItem("👥", "ico-orange", "Équipe", "Utilisateurs & droits", "teamscreen", true)}
+    <div class="dsection">Configurations</div>
+    ${drawerItem("🖨️", "ico-blue", "Imprimante thermique", "Bluetooth ESC/POS 58 & 80 mm · ticket de test", "printer")}
+    ${drawerItem("⚙️", "ico-teal", "Réglages", "Boutique, sauvegarde & suivi à distance", "settings", true)}
+  `;
+  applyPermissions();
+}
+
+/* ---------- imprimante thermique Bluetooth ---------- */
+function printerCfg() {
+  if (!cfg) cfg = { name: "Ma boutique" };
+  if (!cfg.printer) cfg.printer = { enabled: false, autoprint: true, width: 32, address: "", name: "" };
+  return cfg.printer;
+}
+
+function printerBridgeInfo() {
+  if (typeof EasyGestPrinter === "undefined") {
+    return { ok: false, msg: "L'impression nécessite la dernière version de l'application — mets à jour l'APK." };
+  }
+  if (!EasyGestPrinter.isAvailable()) {
+    return { ok: false, msg: "Ce téléphone n'a pas de Bluetooth — l'impression thermique est impossible." };
+  }
+  if (!EasyGestPrinter.hasPermission()) {
+    return { ok: false, msg: "L'autorisation Bluetooth n'est pas accordée — autorise-la dans les réglages du téléphone puis reviens ici." };
+  }
+  return { ok: true };
+}
+
+function renderPrinterScreen() {
+  const pr = printerCfg();
+  const info = printerBridgeInfo();
+  $("printer-bridge-status").innerHTML = info.ok
+    ? ""
+    : `<div style="background:#fef3c7;border:1px solid #f59e0b;color:#92400e;border-radius:10px;padding:10px;margin-top:8px">${esc(info.msg)}</div>`;
+  $("pr-enabled").checked = Boolean(pr.enabled);
+  $("pr-autoprint").checked = Boolean(pr.autoprint);
+  $("printer-current").textContent = pr.address
+    ? pr.name + " (" + pr.address + ")"
+    : "Aucune choisie — appaire-la dans les réglages Bluetooth puis touche Choisir";
+  $("pr-w32").className = "btn btn-small" + (pr.width !== 48 ? " btn-primary" : " btn-ghost");
+  $("pr-w48").className = "btn btn-small" + (pr.width === 48 ? " btn-primary" : " btn-ghost");
+}
+
+window.setPrinterOpt = function (field, value) {
+  printerCfg()[field] = value;
+  persist();
+  renderPrinterScreen();
+};
+
+window.setPrinterWidth = function (width) {
+  printerCfg().width = width;
+  persist();
+  renderPrinterScreen();
+};
+
+window.pickPrinterDevice = function () {
+  const info = printerBridgeInfo();
+  if (!info.ok) { toast(info.msg); return; }
+  let list = [];
+  try { list = JSON.parse(EasyGestPrinter.listPrinters()); } catch (e) {}
+  if (!list.length) {
+    toast("Aucun appareil Bluetooth appairé — appaire l'imprimante dans les réglages du téléphone d'abord");
+    return;
+  }
+  window.printerDeviceList = list;
+  openModal(`
+    <h2>Choisir l'imprimante</h2>
+    <p class="muted" style="margin-bottom:8px">Appareils Bluetooth appairés à ce téléphone :</p>
+    ${list.map((d, i) => `
+      <div class="product" onclick="choosePrinterIdx(${i})">
+        <div class="grow">
+          <div class="pname">🖨️ ${esc(d.name)}</div>
+          <div class="pmeta">${esc(d.address)}</div>
+        </div>
+      </div>`).join("")}
+  `);
+};
+
+window.printerDeviceList = [];
+
+window.choosePrinterIdx = function (i) {
+  const d = (window.printerDeviceList || [])[i];
+  if (d) window.choosePrinter(d.address, d.name);
+};
+
+window.choosePrinter = function (address, name) {
+  const pr = printerCfg();
+  pr.address = address;
+  pr.name = name;
+  persist();
+  closeModal();
+  renderPrinterScreen();
+  toast("Imprimante enregistrée — lance un ticket de test");
+};
+
+/* ---------- ticket de caisse ESC/POS ---------- */
+function stripAccents(s) {
+  return String(s ?? "")
+    .normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+    .replace(/€/g, "E")
+    // les montants fr-FR utilisent des espaces fines/insécables : illisibles
+    // sur une imprimante thermique ASCII, elles deviennent des espaces simples
+    .replace(/[\u202f\u00a0\u2009]/g, " ")
+    .replace(/°/g, "o")
+    .replace(/[—–]/g, "-")
+    .replace(/[«»]/g, '"')
+    .replace(/œ/g, "oe");
+}
+
+function bytesToBase64(bytes) {
+  let bin = "";
+  const CHUNK = 8192;
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    bin += String.fromCharCode.apply(null, bytes.slice(i, i + CHUNK));
+  }
+  return btoa(bin);
+}
+
+function escposReceipt(sale) {
+  const pr = printerCfg();
+  const width = pr.width === 48 ? 48 : 32;
+  const bytes = [];
+  const push = (...codes) => codes.forEach((c) => bytes.push(c));
+  const text = (s) => {
+    for (const ch of stripAccents(s)) {
+      const code = ch.charCodeAt(0);
+      bytes.push(code < 128 ? code : 63); // '?' pour tout caractère non ASCII
+    }
+  };
+  const nl = () => bytes.push(10);
+  const line = (s) => { text(s); nl(); };
+  const center = (s) => {
+    const pad = Math.max(0, Math.floor((width - s.length) / 2));
+    line(" ".repeat(pad) + s);
+  };
+  const cols = (left, right) => {
+    const space = width - stripAccents(left).length - stripAccents(right).length;
+    line(left + " ".repeat(Math.max(1, space)) + right);
+  };
+  const sep = "-".repeat(width);
+
+  push(0x1b, 0x40); // init
+  push(0x1b, 0x61, 1); // centré
+  push(0x1d, 0x21, 0x11); // double taille
+  line(cfg.name || "Ma boutique");
+  push(0x1d, 0x21, 0); // taille normale
+  const d = new Date(sale.ts);
+  center(d.toLocaleDateString("fr-FR") + " " + d.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" }));
+  if (sale.seller) center("Vendeur : " + sale.seller);
+  center("Vente n°" + sale.id);
+  line(sep);
+  push(0x1b, 0x61, 0); // aligné à gauche
+  (sale.lines || []).forEach((l) => {
+    const qty = fmtQty(l.qty);
+    const price = fmt(l.price * l.qty);
+    cols(l.name + " x" + qty, price);
+  });
+  line(sep);
+  if (sale.discount) cols("Remise", "- " + fmt(sale.discount));
+  push(0x1b, 0x45, 1); // gras
+  cols("TOTAL", fmt(sale.total));
+  push(0x1b, 0x45, 0);
+  if (sale.pay) cols("Paiement", sale.pay);
+  if (sale.received != null && sale.received > 0) {
+    cols("Recu", fmt(sale.received));
+    if (sale.change != null && sale.change > 0) cols("Monnaie", fmt(sale.change));
+  }
+  line(sep);
+  push(0x1b, 0x61, 1);
+  center("Merci de votre visite !");
+  nl(); nl(); nl(); nl();
+  push(0x1d, 0x56, 0x42, 3); // coupe partielle (ignorée si pas de massicot)
+  return bytes;
+}
+
+window.easygestPrintDone = null;
+
+function sendToPrinter(bytes) {
+  const info = printerBridgeInfo();
+  if (!info.ok) { toast(info.msg); return false; }
+  const pr = printerCfg();
+  if (!pr.address) { toast("Aucune imprimante choisie — ouvre Configurations > Imprimante"); return false; }
+  toast("Impression en cours…");
+  window.easygestPrintDone = function (result) {
+    if (result === "ok") toast("Ticket imprimé");
+    else toast(String(result).replace(/^error:/, ""));
+  };
+  EasyGestPrinter.print(pr.address, bytesToBase64(bytes));
+  return true;
+}
+
+window.printReceipt = function (sale) {
+  sendToPrinter(escposReceipt(sale));
+};
+
+window.printTestTicket = function () {
+  const pr = printerCfg();
+  if (!pr.address) { toast("Choisis d'abord l'imprimante avec le bouton Choisir"); return; }
+  const sample = {
+    id: 0,
+    ts: Date.now(),
+    seller: currentUser ? currentUser.name : "",
+    pay: "Espèces",
+    total: 2600,
+    received: 3000,
+    change: 400,
+    lines: [
+      { name: "Article de demonstration", qty: 2, price: 1000 },
+      { name: "Produit test", qty: 0.5, price: 1200 },
+    ],
+  };
+  sendToPrinter(escposReceipt(sample));
+}
+
+/* ---------- fin imprimante ---------- */
 
 /* ---------- first run ---------- */
 function ensureSetup() {
@@ -1112,6 +1447,12 @@ window.confirmSale = function (payment) {
   renderPick();
   const changeMsg = sale.change > 0 ? " — monnaie " + fmt(sale.change) : "";
   toast("Vente enregistrée — " + fmt(sale.total) + changeMsg);
+  // Impression automatique : seulement si l'imprimante est activée et branchée
+  // dans Configurations — l'encaissement lui-même ne dépend jamais d'elle.
+  const prCfg = printerCfg();
+  if (prCfg.enabled && prCfg.autoprint && prCfg.address) {
+    printReceipt(sale);
+  }
 };
 
 /* ---------- products ---------- */
@@ -1320,6 +1661,7 @@ window.openSale = function (id) {
     ${s.discount ? `<div class="total-row" style="margin-top:8px"><span class="muted">Remise</span><span>− ${fmt(s.discount)}</span></div>` : ""}
     <div class="total-row" style="margin-top:12px"><span class="muted">Total</span><span class="big">${fmt(s.total)}</span></div>
     ${s.pay ? `<p class="muted" style="margin-top:4px">Payé en <b>${esc(s.pay)}</b>${s.received != null && s.pay === "Espèces" ? " — reçu " + fmt(s.received) + (s.change ? ", monnaie " + fmt(s.change) : "") : ""}</p>` : ""}
+    <button class="btn btn-ghost" style="width:100%;margin-top:12px" onclick="printReceipt(sales.find((x) => x.id === ${s.id}))">🖨️ Réimprimer le ticket</button>
     ${!s.cancelled ? `<button class="btn btn-danger" style="width:100%;margin-top:12px" onclick="cancelSale(${s.id})">Annuler la vente (remet le stock)</button>` : `<p class="stock-low" style="margin-top:10px">Vente annulée — le stock a été remis.</p>`}
   `);
 };

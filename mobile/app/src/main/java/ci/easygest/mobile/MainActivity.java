@@ -40,6 +40,8 @@ import java.util.concurrent.Executors;
 
 /** The EasyGest application itself, served by the shop computer. */
 public class MainActivity extends AppCompatActivity {
+    private BluetoothPrinterBridge printerBridge;
+
 
     /** Oldest WebView known to run the EasyGest bundle. */
     private static final int MINIMUM_WEBVIEW = 64;
@@ -86,6 +88,11 @@ public class MainActivity extends AppCompatActivity {
 
         // window.EasyGestAndroid.notify(title, body) -> real Android notification.
         webView.addJavascriptInterface(new PushBridge(this), "EasyGestAndroid");
+
+        printerBridge = new BluetoothPrinterBridge(this);
+        printerBridge.attach(webView);
+        webView.addJavascriptInterface(printerBridge, "EasyGestPrinter");
+        requestBluetoothPermissionIfNeeded();
         refreshStoreBridge(ServerStore.mode(this));
         webView.addJavascriptInterface(new FileBridge(), "EasyGestFiles");
         webView.setDownloadListener((url, userAgent, disposition, mime, length) -> {
@@ -456,4 +463,13 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+
+    private void requestBluetoothPermissionIfNeeded() {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+            if (checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT)
+                    != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(new String[]{android.Manifest.permission.BLUETOOTH_CONNECT}, 4217);
+            }
+        }
+    }
 }
