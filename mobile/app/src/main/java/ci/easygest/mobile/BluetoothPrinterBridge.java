@@ -37,26 +37,41 @@ public class BluetoothPrinterBridge {
 
     private static final UUID SPP_UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB");
 
+    /** Décide si la page courante a le droit d'utiliser l'imprimante. */
+    public interface Guard {
+        boolean allowed();
+    }
+
     private final Context ctx;
+    private final Guard guard;
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private volatile WebView webView;
 
-    public BluetoothPrinterBridge(Context ctx) {
+    public BluetoothPrinterBridge(Context ctx, Guard guard) {
         this.ctx = ctx.getApplicationContext();
+        this.guard = guard;
     }
 
     public void attach(WebView view) {
         this.webView = view;
     }
 
+    // Le pont n'existe que pour la caisse autonome embarquée : une page
+    // distante compromise ne doit ni lire les appareils appairés ni envoyer
+    // des octets à un périphérique série. Même règle que StoreBridge.
+    private boolean pageAllowed() {
+        return guard == null || guard.allowed();
+    }
+
     @JavascriptInterface
     public boolean isAvailable() {
-        return BluetoothAdapter.getDefaultAdapter() != null;
+        return pageAllowed() && BluetoothAdapter.getDefaultAdapter() != null;
     }
 
     @JavascriptInterface
     public boolean hasPermission() {
+        if (!pageAllowed()) return false;
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true;
         return ctx.checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT)
                 == PackageManager.PERMISSION_GRANTED;
@@ -65,6 +80,7 @@ public class BluetoothPrinterBridge {
     @JavascriptInterface
     public String listPrinters() {
         JSONArray out = new JSONArray();
+        if (!pageAllowed()) return out.toString();
         BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
         if (adapter == null) return out.toString();
         if (!hasPermission()) return out.toString();
@@ -89,6 +105,7 @@ public class BluetoothPrinterBridge {
 
     @JavascriptInterface
     public void print(final String address, final String base64Data) {
+        if (!pageAllowed()) return;
         executor.execute(() -> {
             String result = doPrint(address, base64Data);
             String js = "window.easygestPrintDone && window.easygestPrintDone("
