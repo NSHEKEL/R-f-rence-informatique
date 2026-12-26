@@ -87,16 +87,21 @@ public class BluetoothPrinterBridge {
         try {
             if (!adapter.isEnabled()) return out.toString();
             for (BluetoothDevice dev : adapter.getBondedDevices()) {
-                JSONObject o = new JSONObject();
                 String name;
                 try {
                     name = dev.getName();
                 } catch (SecurityException se) {
                     continue;
                 }
-                o.put("name", name == null ? dev.getAddress() : name);
-                o.put("address", dev.getAddress());
-                out.put(o);
+                try {
+                    JSONObject o = new JSONObject();
+                    o.put("name", name == null ? dev.getAddress() : name);
+                    o.put("address", dev.getAddress());
+                    out.put(o);
+                } catch (org.json.JSONException je) {
+                    // ne peut pas arriver avec des chaînes simples, mais le
+                    // compilateur exige le catch
+                }
             }
         } catch (SecurityException ignored) {
         }
