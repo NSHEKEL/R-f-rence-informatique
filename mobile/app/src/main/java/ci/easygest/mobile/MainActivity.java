@@ -40,6 +40,8 @@ import java.util.concurrent.Executors;
 
 /** The EasyGest application itself, served by the shop computer. */
 public class MainActivity extends AppCompatActivity {
+    private BluetoothPrinterBridge printerBridge;
+
 
     /** Oldest WebView known to run the EasyGest bundle. */
     private static final int MINIMUM_WEBVIEW = 64;
@@ -86,6 +88,10 @@ public class MainActivity extends AppCompatActivity {
 
         // window.EasyGestAndroid.notify(title, body) -> real Android notification.
         webView.addJavascriptInterface(new PushBridge(this), "EasyGestAndroid");
+
+        printerBridge = new BluetoothPrinterBridge(this, this::isStandalonePage);
+        printerBridge.attach(webView);
+        webView.addJavascriptInterface(printerBridge, "EasyGestPrinter");
         refreshStoreBridge(ServerStore.mode(this));
         webView.addJavascriptInterface(new FileBridge(), "EasyGestFiles");
         webView.setDownloadListener((url, userAgent, disposition, mime, length) -> {
@@ -169,18 +175,31 @@ public class MainActivity extends AppCompatActivity {
             }
         });
 
+        // Une seule demande groupée : Android refuse les demandes simultanées,
+        // la caméra ou les notifications passaient à la trappe quand plusieurs
+        // permissions manquaient au premier démarrage.
+        java.util.List<String> missing = new java.util.ArrayList<>();
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
                 != PackageManager.PERMISSION_GRANTED) {
-            ActivityCompat.requestPermissions(this,
-                    new String[]{Manifest.permission.CAMERA}, 1);
+            missing.add(Manifest.permission.CAMERA);
         }
         // Android 13+ asks before the app may raise notifications.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
                 && ContextCompat.checkSelfPermission(this,
                         Manifest.permission.POST_NOTIFICATIONS)
                         != PackageManager.PERMISSION_GRANTED) {
+            missing.add(Manifest.permission.POST_NOTIFICATIONS);
+        }
+        // Android 12+ asks before the app may talk to Bluetooth printers.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                && ContextCompat.checkSelfPermission(this,
+                        Manifest.permission.BLUETOOTH_CONNECT)
+                        != PackageManager.PERMISSION_GRANTED) {
+            missing.add(Manifest.permission.BLUETOOTH_CONNECT);
+        }
+        if (!missing.isEmpty()) {
             ActivityCompat.requestPermissions(this,
-                    new String[]{Manifest.permission.POST_NOTIFICATIONS}, 2);
+                    missing.toArray(new String[0]), 1);
         }
 
         Button options = findViewById(R.id.options);
@@ -433,10 +452,7 @@ public class MainActivity extends AppCompatActivity {
             // the tracked page alone is stale while a new one is loading.
             // The bridge runs off the UI thread, so the page comes from
             // onPageStarted rather than webView.getUrl().
-            boolean standalone = ServerStore.MODE_STANDALONE.equals(
-                    ServerStore.mode(MainActivity.this));
-            String current = currentPageUrl;
-            return standalone && current != null && current.startsWith("file://");
+            return isStandalonePage();
         }
 
         @JavascriptInterface
@@ -456,4 +472,12 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+
+    /** Vrai quand la page affichée est la caisse autonome embarquée. */
+    private boolean isStandalonePage() {
+        boolean standalone = ServerStore.MODE_STANDALONE.equals(
+                ServerStore.mode(this));
+        String current = currentPageUrl;
+        return standalone && current != null && current.startsWith("file://");
+    }
 }
