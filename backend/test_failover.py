@@ -8,6 +8,8 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from app import backup, failover
+
+failover.SETTLE_SECONDS = 0
 from app.database import Base
 from app.models import CompanySettings, User
 
@@ -114,6 +116,33 @@ class FailoverTests(unittest.TestCase):
         if created:
             _, locked_at_backup_time = created[0]
             self.assertTrue(bool(locked_at_backup_time), "verrou posé avant la copie ; la restauration l'efface")
+
+    def test_prepare_unlocks_when_backup_fails(self):
+        with patch.object(backup, "IS_SQLITE", True),              patch.object(failover.backup, "create", side_effect=OSError("disque plein")):
+            from fastapi import HTTPException
+            with self.assertRaises(HTTPException):
+                failover.prepare(self.db, self.admin)
+        self.db.expire_all()
+        row = self.db.query(CompanySettings).first()
+        self.assertFalse(bool(row.failover_locked), "une préparation qui échoue ne doit pas laisser le magasin verrouillé")
+
+    def test_standby_snapshot_refreshed_at_most_every_window(self):
+        calls = []
+
+        def spy(target):
+            calls.append(target)
+            target.write_bytes(b"zip")
+            return target
+
+        token_row = self.db.query(CompanySettings).first()
+        import hashlib as hl
+        token_row.failover_token_hash = hl.sha256(b"tok").hexdigest()
+        self.db.commit()
+        with patch.object(backup, "IS_SQLITE", True),              patch.object(failover.backup, "snapshot_to", side_effect=spy),              patch.object(failover, "data_dir", return_value=Path(self.temp.name)):
+            first = failover.standby_latest("tok", self.db)
+            second = failover.standby_latest("tok", self.db)
+        self.assertEqual(len(calls), 1, "la deuxième demande dans la fenêtre doit resservir le même instantané")
+        self.assertEqual(first.path, second.path)
 
     def test_standby_token_roundtrip(self):
         result = failover.standby_token(self.db, self.admin)
