@@ -341,6 +341,23 @@ def _download(url: str, destination: Path) -> None:
     ) from last
 
 
+def _short(path: Path) -> str:
+    """8.3 ASCII-only form of a path, for files cmd.exe reads.
+
+    Batch files are decoded in the console OEM codepage, not UTF-8: an
+    accented user folder (« Ange Éric ») breaks every path the script
+    references. Short names are pure ASCII on every Windows volume; the
+    plain path is the fallback when they are disabled.
+    """
+    if sys.platform != "win32":
+        return str(path)
+    import ctypes
+
+    buffer = ctypes.create_unicode_buffer(1024)
+    length = ctypes.windll.kernel32.GetShortPathNameW(str(path), buffer, 1024)
+    return buffer.value if length else str(path)
+
+
 SWAP_SCRIPT = """@echo off
 rem Replaces the running executable once it has exited, then restarts it.
 timeout /t 3 /nobreak >nul
@@ -364,29 +381,31 @@ def _relaunch_args() -> str:
     return subprocess.list2cmdline(sys.argv[1:])
 
 
-INSTALL_SCRIPT = """@echo off
-rem Runs the downloaded installer once the application has exited, then
-rem relaunches EasyGest the way it was started (the silent setup never
-rem restarts it by itself, which left network workstations disconnected).
-timeout /t 3 /nobreak >nul
-"{installer}" /SILENT /NORESTART
-start "" "{exe}" {args}
-del "%~f0"
-"""
+def _install_command(installer: Path) -> str:
+    """One cmd /c line: install once the app has exited, then relaunch it.
 
-
-def _install_script(installer: Path) -> Path:
+    Inline rather than a batch file: a script sitting in a writable folder
+    can be edited while the installer runs (cmd reads batch files lazily),
+    which would execute arbitrary commands with the installer's rights.
+    The command line itself is fixed once the process starts — and being
+    Unicode end to end, accented paths survive every console codepage.
+    """
     exe = Path(sys.executable).resolve()
-    script = Path(tempfile.gettempdir()) / "easygest_install.bat"
-    script.write_text(
-        INSTALL_SCRIPT.format(installer=installer, exe=exe, args=_relaunch_args()),
-        encoding="utf-8",
+    args = _relaunch_args()
+    inner = (
+        # ping rather than timeout: timeout exits with an error whenever
+        # stdin is redirected, which would abort the whole && chain.
+        f"ping 127.0.0.1 -n 4 >nul && "
+        f'"{installer}" /SILENT /NORESTART && '
+        f'start "" "{exe}"'
     )
-    return script
+    if args:
+        inner += f" {args}"
+    return f'cmd /c "{inner}"'
 
 
-def _launch_elevated(script: Path) -> bool:
-    """Run the install batch with the rights the installer requires.
+def _launch_elevated(installer: Path) -> bool:
+    """Run the install command with the rights the installer requires.
 
     Already SYSTEM/administrator: plain detached start. Otherwise the
     installer would silently refuse to run (CreateProcess cannot elevate),
@@ -396,19 +415,20 @@ def _launch_elevated(script: Path) -> bool:
 
     if sys.platform != "win32":
         return False
+    command = _install_command(installer)
     try:
         admin = bool(ctypes.windll.shell32.IsUserAnAdmin())
     except Exception:  # noqa: BLE001
         admin = False
     if admin:
         subprocess.Popen(
-            ["cmd", "/c", "start", "", "/min", str(script)],
+            command,
             close_fds=True,
             creationflags=getattr(subprocess, "DETACHED_PROCESS", 0),
         )
         return True
     code = ctypes.windll.shell32.ShellExecuteW(
-        None, "runas", "cmd.exe", f'/c "{script}"', None, 0
+        None, "runas", "cmd.exe", command[len("cmd "):], None, 0
     )
     return int(code) > 32
 
@@ -433,7 +453,7 @@ def install(release: Release) -> Path:
             )
         staged = Path(tempfile.gettempdir()) / "EasyGest_Setup.exe"
         _download(release.installer_url, staged)
-        if not _launch_elevated(_install_script(staged)):
+        if not _launch_elevated(staged):
             raise UpdateError(
                 "Installation refusée : les droits administrateur sont nécessaires."
             )
@@ -447,7 +467,7 @@ def install(release: Release) -> Path:
 
     script = Path(tempfile.gettempdir()) / "easygest_update.bat"
     script.write_text(
-        SWAP_SCRIPT.format(new=staged, current=current, args=_relaunch_args()), encoding="utf-8"
+        SWAP_SCRIPT.format(new=_short(staged), current=_short(current), args=_relaunch_args()), encoding="utf-8"
     )
     subprocess.Popen(
         ["cmd", "/c", "start", "", "/min", str(script)],
@@ -560,19 +580,24 @@ def apply_pending() -> bool:
             # local user planted in the writable data directory is never run.
             try:
                 release = latest_release()
+                if not is_newer(release.version, APP_VERSION):
+                    # The staged release was withdrawn and an older one is
+                    # exposed again: never downgrade, drop the marker.
+                    clear_pending()
+                    return False
                 if not release.installer_url:
                     return False
                 fresh = Path(tempfile.gettempdir()) / "EasyGest_Setup_update.exe"
                 _download(release.installer_url, fresh)
             except UpdateError:
                 return False  # offline at boot: start normally, retry next time
-            if not _launch_elevated(_install_script(fresh)):
+            if not _launch_elevated(fresh):
                 return False
         else:
             current = Path(sys.executable).resolve()
             script = Path(tempfile.gettempdir()) / "easygest_update.bat"
             script.write_text(
-                SWAP_SCRIPT.format(new=staged, current=current, args=_relaunch_args()), encoding="utf-8"
+                SWAP_SCRIPT.format(new=_short(staged), current=_short(current), args=_relaunch_args()), encoding="utf-8"
             )
             subprocess.Popen(
                 ["cmd", "/c", "start", "", "/min", str(script)],
