@@ -161,7 +161,9 @@ class AutomaticUpdateTests(unittest.TestCase):
         with patch.object(updater, "auto_update_enabled", return_value=False), patch.object(updater, "apply_pending") as apply, patch.object(updater, "stage_in_background") as stage:
             scope["_auto_update"]()
             apply.assert_not_called()
-            stage.assert_not_called()
+            # the worker still starts: it re-reads the console switch each pass,
+            # so a re-enabled shop resumes without waiting for a restart
+            stage.assert_called_once()
         with patch.object(updater, "auto_update_enabled", return_value=True), patch.object(updater, "apply_pending", return_value=False) as apply, patch.object(updater, "stage_in_background") as stage:
             scope["_auto_update"]()
             apply.assert_called_once()
