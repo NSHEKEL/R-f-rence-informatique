@@ -8,6 +8,7 @@ running .exe locked, so it cannot overwrite itself).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -302,7 +303,11 @@ def _download(url: str, destination: Path, attempts: int = ATTEMPTS, timeout: in
     zero each time never finishes, so the partial file is kept and the server
     is asked for the rest.
     """
-    partial = destination.with_suffix(destination.suffix + ".part")
+    # Keyed by URL: bytes of a previous release must never be resumed into
+    # a newer installer — appending one version to another corrupts it, and
+    # a corrupt installer aborts the boot-time update chain entirely.
+    key = hashlib.sha1(url.encode("utf-8")).hexdigest()[:10]
+    partial = destination.with_name(f"{destination.name}.{key}.part")
     last: Exception | None = None
     started = time.monotonic()
     for attempt in range(attempts):
