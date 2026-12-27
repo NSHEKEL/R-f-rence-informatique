@@ -570,8 +570,9 @@ OPERATION_KINDS = {
     "withdrawal_create",
     "transfer_create",
     "advance_create",
+    "till_close",
 }
-MANAGEMENT_ONLY = {"payslip_create", "expense_delete"}
+MANAGEMENT_ONLY = {"payslip_create", "expense_delete", "till_close"}
 
 
 class OperationIn(BaseModel):

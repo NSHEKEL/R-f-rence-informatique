@@ -33,6 +33,7 @@ KIND_PERMISSION = {
     "withdrawal_create": "versements_gerer",
     "transfer_create": "caisse_operations",
     "advance_create": "paie_payer",
+    "till_close": "caisse_fermer",
 }
 
 
@@ -65,6 +66,25 @@ def _apply(db: Session, kind: str, payload: dict, user: User) -> str:
     if kind == "cash_movement_create":
         result = new_movement(db, CashMovementCreate(**payload), user, "Mobile")
         return f"Mouvement #{result.id} enregistré. {getattr(result, 'funding_warning', '')}".strip()
+    if kind == "till_close":
+        from .auto_close import _pending
+        from .models import CashSession
+        from .routers.cash import _close_session, session_amounts
+        from .schemas import CashSessionClose
+
+        session = db.query(CashSession).filter(CashSession.id == int(payload.get("session_id") or 0)).first()
+        if session is None:
+            raise HTTPException(404, "Caisse introuvable")
+        seller = db.query(User).filter(User.id == session.opened_by_id).first()
+        if session.closed_at is not None:
+            return "Caisse déjà fermée"
+        if _pending(db, session):
+            raise HTTPException(409, "Ventes hors-ligne en attente de revue : fermeture refusée par sécurité")
+        totals = session_amounts(db, session)
+        note = "Fermeture à distance (téléphone) – non comptée"
+        _close_session(db, session, CashSessionClose(closing_balance=totals.expected_cash, note=note), user,
+                       totals=totals)
+        return f"Caisse de {seller.name if seller else session.opened_by_id} fermée à distance, non comptée"
     handlers = {"withdrawal_create": (WithdrawalInput, new_withdrawal),
                 "transfer_create": (TransferInput, new_transfer), "advance_create": (AdvanceInput, new_advance)}
     if kind in handlers:

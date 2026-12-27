@@ -30,7 +30,7 @@ function fieldsNow(): TreasuryFields {
 }
 const money = (value: number | null | undefined) => value == null ? "Non disponible" : `${value.toLocaleString("fr-FR")} FCFA`;
 const indicators: Record<string, string> = { sales: "Ventes nettes", expenses: "Dépenses", receipts: "Recettes hors transferts", cash_in: "Mouvements entrants", cash_out: "Mouvements sortants", deposits: "Versements validés", withdrawals: "Retraits bancaires", advances: "Avances au personnel", expected_cash_sessions: "Soldes attendus des sessions de la période" };
-const operationLabels: Record<string, string> = { ...labels, cash_movement_create: "Mouvement de caisse" };
+const operationLabels: Record<string, string> = { ...labels, cash_movement_create: "Mouvement de caisse", till_close: "Fermeture de caisse" };
 const movementLabels: Record<string, string> = { movement: "Mouvement", correction: "Correction", transfer: "Transfert", withdrawal: "Retrait bancaire", advance: "Avance", in: "Entrée", out: "Sortie" };
 const cardStyle = "rounded-xl bg-white p-3 shadow-sm dark:bg-slate-900";
 const tiles: { kinds: TreasuryAction[]; label: string; Icon: typeof Wallet; color: string }[] = [
@@ -153,6 +153,18 @@ export default function TreasuryOperations({ mobile = false, token = "", period,
       if (path) setMessage("Export enregistré.");
     } catch (error) { setError(apiErrorMessage(error)); }
   }
+  const [closing, setClosing] = useState<number>();
+  async function closeTill(till: { id: number; label: string }) {
+    if (!mobile || busy || closing != null) return;
+    if (!window.confirm(`Fermer la caisse de ${till.label} ? Elle sera clôturée non comptée : le montant attendu est enregistré sans recomptage physique, et tout écart restera visible dans le journal.`)) return;
+    setClosing(till.id); setError(""); setMessage("");
+    try {
+      await client.current!.post("/operations", { remote_id: treasuryId(), kind: "till_close", payload: { session_id: till.id }, installation_uid: store || data?.installation_uid }, { headers: { Authorization: `Bearer ${token}` } });
+      setMessage("Fermeture envoyée — appliquée dès la prochaine synchronisation du magasin.");
+      await load();
+    } catch (error) { setError(apiErrorMessage(error)); }
+    finally { setClosing(undefined); }
+  }
   const needBank = selected === "deposit_create" || selected === "withdrawal_create" || (["expense_create", "advance_create"].includes(selected) && fields.method === "Banque");
   return <section className={mobile ? "space-y-3" : "card space-y-4 p-4"}>
     <h2 className="font-bold">{mobile ? "Trésorerie" : "Opérations de trésorerie"}</h2>
@@ -169,6 +181,14 @@ export default function TreasuryOperations({ mobile = false, token = "", period,
     {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
     {message && <p role="status" className="text-sm text-emerald-700">{message}</p>}
     {mobile && data?.available === false && <p className="text-sm text-amber-700">Le magasin doit être mis à jour et synchronisé pour ces opérations.</p>}
+    {mobile && data && can("caisse_fermer") && (data.funding_sessions?.length ?? 0) > 0 && <section className={cardStyle}>
+      <h3 className="mb-2 text-sm font-semibold">Caisses ouvertes</h3>
+      <ul className="space-y-2 text-sm">{data.funding_sessions!.map((till) => <li key={till.id} className="flex items-center justify-between gap-3 rounded border p-2">
+        <div><p className="font-medium">{till.label}</p>{till.expected_cash != null && <p className="text-xs text-slate-500 dark:text-slate-400">Attendu : {money(till.expected_cash)}</p>}</div>
+        <button type="button" className="btn-ghost shrink-0 text-red-600" disabled={closing === till.id || !data.available} onClick={() => void closeTill(till)}>{closing === till.id ? "Envoi…" : "Fermer"}</button>
+      </li>)}</ul>
+      <p className="mt-2 text-xs text-slate-500">La caisse est clôturée non comptée — le vendeur devra compter et justifier tout écart à la reprise.</p>
+    </section>}
     {mobile && allowed.length > 0 && <section aria-label="Choisir une opération" className="scroll-mt-20 overflow-hidden rounded-2xl bg-white shadow-sm dark:bg-slate-900">
       <div className="grid grid-cols-3 gap-px bg-slate-200 dark:bg-slate-700">{visibleTiles.map(({ kinds, label, Icon, color }) => {
         const kind = kinds.find((candidate) => allowed.includes(candidate));
