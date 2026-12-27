@@ -133,7 +133,7 @@ def _latest_tag() -> str:
         RELEASE_PAGE.format(repo=_repo()), headers=_headers(), method="HEAD"
     )
     last: Exception | None = None
-    for attempt in range(attempts):
+    for attempt in range(ATTEMPTS):
         try:
             with _urlopen(request, TIMEOUT) as response:
                 final = response.geturl()
@@ -184,7 +184,7 @@ def _latest_release_from_api() -> Release:
     )
     last: Exception | None = None
     payload = None
-    for attempt in range(attempts):
+    for attempt in range(ATTEMPTS):
         try:
             with _urlopen(request, TIMEOUT) as response:
                 payload = json.load(response)
@@ -295,7 +295,7 @@ def update_available(release: Release) -> bool:
     return bool(release.version) and is_newer(release.version, APP_VERSION)
 
 
-def _download(url: str, destination: Path, attempts: int = ATTEMPTS, timeout: int = TIMEOUT * 10) -> None:
+def _download(url: str, destination: Path, attempts: int = ATTEMPTS, timeout: int = TIMEOUT * 10, deadline: float | None = None) -> None:
     """Fetch the release, resuming where a cut connection left off.
 
     Downloads of forty megabytes over a shaky line fail often; restarting from
@@ -304,6 +304,7 @@ def _download(url: str, destination: Path, attempts: int = ATTEMPTS, timeout: in
     """
     partial = destination.with_suffix(destination.suffix + ".part")
     last: Exception | None = None
+    started = time.monotonic()
     for attempt in range(attempts):
         done = partial.stat().st_size if partial.exists() else 0
         headers = {"User-Agent": f"EasyGest/{APP_VERSION}"}
@@ -317,6 +318,8 @@ def _download(url: str, destination: Path, attempts: int = ATTEMPTS, timeout: in
                     done = 0
                 with open(partial, mode) as handle:
                     while True:
+                        if deadline is not None and time.monotonic() - started > deadline:
+                            raise UpdateError("Téléchargement trop long : reporté au prochain démarrage.")
                         block = response.read(CHUNK)
                         if not block:
                             break
@@ -598,7 +601,7 @@ def apply_pending() -> bool:
                 # This download delays the server start and every workstation
                 # behind it: keep the worst case around a minute rather than
                 # twenty — a very slow line simply retries at the next boot.
-                _download(release.installer_url, fresh, attempts=2, timeout=20)
+                _download(release.installer_url, fresh, attempts=2, timeout=20, deadline=50)
             except UpdateError:
                 return False  # offline at boot: start normally, retry next time
             if not _launch_elevated(fresh):
