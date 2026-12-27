@@ -350,9 +350,18 @@ if errorlevel 1 (
   timeout /t 2 /nobreak >nul
   goto retry
 )
-start "" "{current}"
+start "" "{current}" {args}
 del "%~f0"
 """
+
+
+def _relaunch_args() -> str:
+    """Command-line flags the updated copy must keep (--server, headless…).
+
+    A portable server restarted without them would silently come back in
+    desktop mode. list2cmdline gives the quoting Windows batch expects.
+    """
+    return subprocess.list2cmdline(sys.argv[1:])
 
 
 def install(release: Release) -> Path:
@@ -390,7 +399,7 @@ def install(release: Release) -> Path:
 
     script = Path(tempfile.gettempdir()) / "easygest_update.bat"
     script.write_text(
-        SWAP_SCRIPT.format(new=staged, current=current), encoding="utf-8"
+        SWAP_SCRIPT.format(new=staged, current=current, args=_relaunch_args()), encoding="utf-8"
     )
     subprocess.Popen(
         ["cmd", "/c", "start", "", "/min", str(script)],
@@ -490,7 +499,7 @@ def apply_pending() -> bool:
             current = Path(sys.executable).resolve()
             script = Path(tempfile.gettempdir()) / "easygest_update.bat"
             script.write_text(
-                SWAP_SCRIPT.format(new=staged, current=current), encoding="utf-8"
+                SWAP_SCRIPT.format(new=staged, current=current, args=_relaunch_args()), encoding="utf-8"
             )
             subprocess.Popen(
                 ["cmd", "/c", "start", "", "/min", str(script)],
