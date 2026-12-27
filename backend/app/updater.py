@@ -519,7 +519,16 @@ def clear_pending() -> None:
         if pending.exists():
             data = json.loads(pending.read_text(encoding="utf-8"))
             if str(data.get("file", "")):
-                Path(str(data.get("file", ""))).unlink(missing_ok=True)
+                # The marker sits in a directory every Windows account can
+                # write: never let it aim the deletion outside the staging
+                # folder — the startup task runs this as SYSTEM.
+                target = Path(str(data.get("file", "")))
+                try:
+                    inside = target.resolve().is_relative_to(_staging_dir().resolve())
+                except OSError:
+                    inside = False
+                if inside:
+                    target.unlink(missing_ok=True)
     except (OSError, json.JSONDecodeError, ValueError):
         pass
     pending.unlink(missing_ok=True)
