@@ -503,17 +503,50 @@ def apply_pending() -> bool:
     return True
 
 
+def auto_update_enabled() -> bool:
+    """Whether this installation may download and apply updates by itself.
+
+    On by default; the software owner can switch a client off from his
+    console — the decision travels inside the signed licence. The
+    EASYGEST_AUTO_UPDATE=0 environment variable stays a hard local kill
+    switch for pilot machines. Without any central answer yet (fresh
+    install, first hour), the default applies.
+    """
+    if os.getenv("EASYGEST_AUTO_UPDATE", "1") == "0":
+        return False
+    try:
+        from .database import SessionLocal
+        from .models import LicenseState
+
+        with SessionLocal() as db:
+            row = db.query(LicenseState).first()
+            if row is not None and row.directives_state:
+                state = json.loads(row.directives_state)
+                if isinstance(state, dict) and "auto_update" in state:
+                    return bool(state["auto_update"])
+    except Exception:  # noqa: BLE001 - an update check must never block anything
+        pass
+    return True
+
+
 def stage_in_background(delay: float = 20.0) -> None:
-    """Prepare a version only when automatic updates were explicitly enabled."""
-    if not is_packaged() or os.getenv("EASYGEST_AUTO_UPDATE", "0") != "1":
+    """Prepare versions in the background while updates stay enabled.
+
+    The switch is read again at every pass, so a console change applies
+    within hours without restarting the application.
+    """
+    if not is_packaged():
         return
 
     def run() -> None:
         time.sleep(delay)
         while True:
             try:
-                stage_update()
+                if auto_update_enabled():
+                    stage_update()
             except UpdateError:
+                pass
+            except Exception:  # noqa: BLE001 - never kill the loop
                 pass
             time.sleep(6 * 3600)
 

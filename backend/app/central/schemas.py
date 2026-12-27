@@ -211,6 +211,7 @@ class ClientDetail(BaseModel):
     sector: str = ""
     note: str = ""
     about: str = ""
+    auto_update: bool = True
     created_at: Optional[datetime] = None
     license: Optional[LicenseOut] = None
     installations: list[InstallationOut] = []
@@ -242,6 +243,7 @@ class ClientUpdate(BaseModel):
     rccm: Optional[str] = None
     sector: Optional[str] = None
     note: Optional[str] = None
+    auto_update: Optional[bool] = None
 
 
 class PlanChange(BaseModel):

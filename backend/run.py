@@ -782,10 +782,11 @@ def _selftest(url: str) -> None:
 
 
 def _auto_update() -> None:
-    """Automatic installation is opt-in, including already staged versions."""
-    if os.getenv("EASYGEST_AUTO_UPDATE", "0") != "1":
-        return
+    """Automatic installation, controlled from the owner's console."""
     from app import updater
+
+    if not updater.auto_update_enabled():
+        return
 
     try:
         if updater.apply_pending():

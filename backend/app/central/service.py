@@ -158,6 +158,7 @@ def client_directives(db: Session, client: Optional[Client]) -> dict:
     )
     return {
         "about": client.about or "",
+        "auto_update": bool(client.auto_update),
         "admins": [
             {
                 "email": row.email,
