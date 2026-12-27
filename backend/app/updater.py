@@ -8,6 +8,7 @@ running .exe locked, so it cannot overwrite itself).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -295,28 +296,35 @@ def update_available(release: Release) -> bool:
     return bool(release.version) and is_newer(release.version, APP_VERSION)
 
 
-def _download(url: str, destination: Path) -> None:
+def _download(url: str, destination: Path, attempts: int = ATTEMPTS, timeout: int = TIMEOUT * 10, deadline: float | None = None) -> None:
     """Fetch the release, resuming where a cut connection left off.
 
     Downloads of forty megabytes over a shaky line fail often; restarting from
     zero each time never finishes, so the partial file is kept and the server
     is asked for the rest.
     """
-    partial = destination.with_suffix(destination.suffix + ".part")
+    # Keyed by URL: bytes of a previous release must never be resumed into
+    # a newer installer — appending one version to another corrupts it, and
+    # a corrupt installer aborts the boot-time update chain entirely.
+    key = hashlib.sha1(url.encode("utf-8")).hexdigest()[:10]
+    partial = destination.with_name(f"{destination.name}.{key}.part")
     last: Exception | None = None
-    for attempt in range(ATTEMPTS):
+    started = time.monotonic()
+    for attempt in range(attempts):
         done = partial.stat().st_size if partial.exists() else 0
         headers = {"User-Agent": f"EasyGest/{APP_VERSION}"}
         if done:
             headers["Range"] = f"bytes={done}-"
         request = urllib.request.Request(url, headers=headers)
         try:
-            with _urlopen(request, TIMEOUT * 10) as response:
+            with _urlopen(request, timeout) as response:
                 mode = "ab" if done and response.status == 206 else "wb"
                 if mode == "wb":
                     done = 0
                 with open(partial, mode) as handle:
                     while True:
+                        if deadline is not None and time.monotonic() - started > deadline:
+                            raise UpdateError("Téléchargement trop long : reporté au prochain démarrage.")
                         block = response.read(CHUNK)
                         if not block:
                             break
@@ -393,15 +401,22 @@ def _install_command(installer: Path) -> str:
     exe = Path(sys.executable).resolve()
     args = _relaunch_args()
     inner = (
+        # The cmd process inherits this process's environment, including
+        # PyInstaller's _MEIPASS2: left in place, the relaunched onefile
+        # executable would look for its runtime in the extraction folder the
+        # old instance removes on exit — the server would never come back.
         # ping rather than timeout: timeout exits with an error whenever
         # stdin is redirected, which would abort the whole && chain.
+        'set "_MEIPASS2=" && '
         f"ping 127.0.0.1 -n 4 >nul && "
         f'"{installer}" /SILENT /NORESTART && '
         f'start "" "{exe}"'
     )
     if args:
         inner += f" {args}"
-    return f'cmd /c "{inner}"'
+    # /d: never run the Command Processor AutoRun registry command — it is
+    # writable without rights, and this cmd can end up elevated.
+    return f'cmd /d /c "{inner}"'
 
 
 def _launch_elevated(installer: Path) -> bool:
@@ -597,7 +612,10 @@ def apply_pending() -> bool:
                 if not release.installer_url:
                     return False
                 fresh = Path(tempfile.gettempdir()) / "EasyGest_Setup_update.exe"
-                _download(release.installer_url, fresh)
+                # This download delays the server start and every workstation
+                # behind it: keep the worst case around a minute rather than
+                # twenty — a very slow line simply retries at the next boot.
+                _download(release.installer_url, fresh, attempts=2, timeout=20, deadline=50)
             except UpdateError:
                 return False  # offline at boot: start normally, retry next time
             if not _launch_elevated(fresh):
