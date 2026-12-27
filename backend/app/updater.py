@@ -364,6 +364,55 @@ def _relaunch_args() -> str:
     return subprocess.list2cmdline(sys.argv[1:])
 
 
+INSTALL_SCRIPT = """@echo off
+rem Runs the downloaded installer once the application has exited, then
+rem relaunches EasyGest the way it was started (the silent setup never
+rem restarts it by itself, which left network workstations disconnected).
+timeout /t 3 /nobreak >nul
+"{installer}" /SILENT /NORESTART
+start "" "{exe}" {args}
+del "%~f0"
+"""
+
+
+def _install_script(installer: Path) -> Path:
+    exe = Path(sys.executable).resolve()
+    script = Path(tempfile.gettempdir()) / "easygest_install.bat"
+    script.write_text(
+        INSTALL_SCRIPT.format(installer=installer, exe=exe, args=_relaunch_args()),
+        encoding="utf-8",
+    )
+    return script
+
+
+def _launch_elevated(script: Path) -> bool:
+    """Run the install batch with the rights the installer requires.
+
+    Already SYSTEM/administrator: plain detached start. Otherwise the
+    installer would silently refuse to run (CreateProcess cannot elevate),
+    so go through ShellExecute "runas" — one consent prompt per update.
+    """
+    import ctypes
+
+    if sys.platform != "win32":
+        return False
+    try:
+        admin = bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:  # noqa: BLE001
+        admin = False
+    if admin:
+        subprocess.Popen(
+            ["cmd", "/c", "start", "", "/min", str(script)],
+            close_fds=True,
+            creationflags=getattr(subprocess, "DETACHED_PROCESS", 0),
+        )
+        return True
+    code = ctypes.windll.shell32.ShellExecuteW(
+        None, "runas", "cmd.exe", f'/c "{script}"', None, 0
+    )
+    return int(code) > 32
+
+
 def install(release: Release) -> Path:
     """Fetch the new version and schedule it; the caller then exits.
 
@@ -384,11 +433,10 @@ def install(release: Release) -> Path:
             )
         staged = Path(tempfile.gettempdir()) / "EasyGest_Setup.exe"
         _download(release.installer_url, staged)
-        subprocess.Popen(
-            [str(staged), "/SILENT", "/NORESTART", "/RESTARTAPPLICATIONS"],
-            close_fds=True,
-            creationflags=getattr(subprocess, "DETACHED_PROCESS", 0),
-        )
+        if not _launch_elevated(_install_script(staged)):
+            raise UpdateError(
+                "Installation refusée : les droits administrateur sont nécessaires."
+            )
         return staged
 
     if not release.download_url:
@@ -429,13 +477,20 @@ def pending_update() -> tuple[str, Path] | None:
     try:
         data = json.loads(marker.read_text(encoding="utf-8"))
         version = str(data.get("version", ""))
-        target = Path(str(data.get("file", "")))
+        target = Path(str(data.get("file", "") or "."))
     except (OSError, json.JSONDecodeError, ValueError):
         return None
-    if not version or not target.exists() or not is_newer(version, APP_VERSION):
+    file = str(data.get("file", ""))
+    if file and not target.exists():
         clear_pending()
         return None
-    return version, target
+    if not file and not is_installed():
+        clear_pending()
+        return None
+    if not version or not is_newer(version, APP_VERSION):
+        clear_pending()
+        return None
+    return version, (target if file else None)
 
 
 def clear_pending() -> None:
@@ -443,7 +498,8 @@ def clear_pending() -> None:
     try:
         if pending.exists():
             data = json.loads(pending.read_text(encoding="utf-8"))
-            Path(str(data.get("file", ""))).unlink(missing_ok=True)
+            if str(data.get("file", "")):
+                Path(str(data.get("file", ""))).unlink(missing_ok=True)
     except (OSError, json.JSONDecodeError, ValueError):
         pass
     pending.unlink(missing_ok=True)
@@ -468,12 +524,22 @@ def stage_update() -> str:
     clear_pending()
 
     installed = is_installed()
-    url = release.installer_url if installed else release.download_url
+    if installed:
+        if not release.installer_url:
+            raise UpdateError("Aucun installateur EasyGest_Setup.exe dans cette version.")
+        # Only the version is remembered: the installer will be fetched
+        # again over HTTPS at apply time. The data directory is writable by
+        # every Windows account of the computer — a file staged there for
+        # days could be swapped, and the boot task runs as SYSTEM.
+        _marker().write_text(
+            json.dumps({"version": release.version, "file": ""}),
+            encoding="utf-8",
+        )
+        return release.version
+    url = release.download_url
     if not url:
         raise UpdateError("Aucun fichier d'installation dans cette version.")
-    target = _staging_dir() / (
-        "EasyGest_Setup.exe" if installed else Path(sys.executable).name
-    )
+    target = _staging_dir() / Path(sys.executable).name
     _download(url, target)
     _marker().write_text(
         json.dumps({"version": release.version, "file": str(target)}),
@@ -490,11 +556,18 @@ def apply_pending() -> bool:
     _version, staged = pending
     try:
         if is_installed():
-            subprocess.Popen(
-                [str(staged), "/SILENT", "/NORESTART", "/RESTARTAPPLICATIONS"],
-                close_fds=True,
-                creationflags=getattr(subprocess, "DETACHED_PROCESS", 0),
-            )
+            # Fetch the installer again, over HTTPS, at apply time: whatever a
+            # local user planted in the writable data directory is never run.
+            try:
+                release = latest_release()
+                if not release.installer_url:
+                    return False
+                fresh = Path(tempfile.gettempdir()) / "EasyGest_Setup_update.exe"
+                _download(release.installer_url, fresh)
+            except UpdateError:
+                return False  # offline at boot: start normally, retry next time
+            if not _launch_elevated(_install_script(fresh)):
+                return False
         else:
             current = Path(sys.executable).resolve()
             script = Path(tempfile.gettempdir()) / "easygest_update.bat"
