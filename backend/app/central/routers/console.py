@@ -444,6 +444,7 @@ def _client_detail(db: Session, client: Client) -> ClientDetail:
         sector=client.sector or "",
         note=client.note or "",
         about=client.about or "",
+        auto_update=bool(client.auto_update),
         created_at=aware(client.created_at),
         license=_license_out(db, license_),
         installations=[
@@ -555,6 +556,8 @@ def update_client(
         client.sector = payload.sector
     if payload.note is not None:
         client.note = payload.note
+    if payload.auto_update is not None:
+        client.auto_update = payload.auto_update
     db.commit()
     db.refresh(client)
     log(

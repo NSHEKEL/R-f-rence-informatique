@@ -114,6 +114,8 @@ class Client(Base):
     about = Column(Text, default="")
     # Short code typed on the phone to reach this shop's sales from anywhere.
     mobile_code = Column(String, unique=True, index=True, nullable=True)
+    # Automatic background updates of the shop installations, owner-controlled.
+    auto_update = Column(Boolean, default=True)
     created_at = Column(DateTime, default=utcnow)
 
     admins = relationship(

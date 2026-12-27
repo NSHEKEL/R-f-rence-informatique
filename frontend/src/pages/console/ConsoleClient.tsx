@@ -415,6 +415,46 @@ export default function ConsoleClient() {
       </div>
 
       <div className="rounded-2xl bg-white p-4 shadow-sm">
+        <div className="flex items-center justify-between gap-4">
+          <div>
+            <p className="text-sm font-semibold text-slate-700">
+              Mise à jour automatique
+            </p>
+            <p className="mt-1 text-xs text-slate-500">
+              Les postes de ce client téléchargent et installent les nouvelles
+              versions en arrière-plan. Appliqué à la synchronisation suivante
+              (une heure au plus).
+            </p>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={client.auto_update}
+            onClick={() =>
+              void run("Mise à jour automatique", () =>
+                central.put(`/clients/${client.id}`, {
+                  auto_update: !client.auto_update,
+                })
+              )
+            }
+            className={`relative h-7 w-12 shrink-0 rounded-full transition ${
+              client.auto_update ? "bg-emerald-500" : "bg-slate-300"
+            }`}
+          >
+            <span
+              className={`absolute top-1 h-5 w-5 rounded-full bg-white shadow transition-all ${
+                client.auto_update ? "left-6" : "left-1"
+              }`}
+            />
+          </button>
+        </div>
+        <p className="mt-2 text-xs font-medium text-slate-600">
+          {client.auto_update ? "Activée" : "Désactivée"} — les mises à jour
+          manuelles restent possibles dans tous les cas.
+        </p>
+      </div>
+
+      <div className="rounded-2xl bg-white p-4 shadow-sm">
         <p className="mb-3 text-sm font-semibold text-slate-700">
           À propos de nous (texte affiché chez le client)
         </p>

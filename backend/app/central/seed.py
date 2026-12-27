@@ -145,6 +145,7 @@ ADDED_COLUMNS: dict[str, dict[str, str]] = {
         "mobile_code": "VARCHAR",
         "rccm": "VARCHAR DEFAULT ''",
         "sector": "VARCHAR DEFAULT ''",
+        "auto_update": "BOOLEAN DEFAULT TRUE",
     },
     "installations": {
         "cash_balances": "TEXT DEFAULT '{}'",

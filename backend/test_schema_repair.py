@@ -152,20 +152,37 @@ class SchemaRepairTests(unittest.TestCase):
 
 
 class AutomaticUpdateTests(unittest.TestCase):
-    def test_startup_does_not_apply_even_a_staged_update_without_explicit_opt_in(self):
+    def test_startup_applies_staged_updates_unless_the_console_disabled_them(self):
         source = Path(__file__).with_name("run.py").read_text(encoding="utf-8")
         function = next(node for node in ast.parse(source).body if isinstance(node, ast.FunctionDef) and node.name == "_auto_update")
         scope = {"os": os}
         exec(compile(ast.Module(body=[function], type_ignores=[]), "run.py", "exec"), scope)
         from app import updater
-        with patch.dict(os.environ, {}, clear=True), patch.object(updater, "apply_pending") as apply, patch.object(updater, "stage_in_background") as stage:
+        with patch.object(updater, "auto_update_enabled", return_value=False), patch.object(updater, "apply_pending") as apply, patch.object(updater, "stage_in_background") as stage:
             scope["_auto_update"]()
             apply.assert_not_called()
-            stage.assert_not_called()
+            # the worker still starts: it re-reads the console switch each pass,
+            # so a re-enabled shop resumes without waiting for a restart
+            stage.assert_called_once()
+        with patch.object(updater, "auto_update_enabled", return_value=True), patch.object(updater, "apply_pending", return_value=False) as apply, patch.object(updater, "stage_in_background") as stage:
+            scope["_auto_update"]()
+            apply.assert_called_once()
+            stage.assert_called_once()
 
-    def test_background_download_is_off_by_default_but_manual_check_is_unchanged(self):
+    def test_auto_update_switch_reads_the_signed_console_directive(self):
+        from app import updater
+        with patch.dict(os.environ, {"EASYGEST_AUTO_UPDATE": "0"}, clear=True):
+            self.assertFalse(updater.auto_update_enabled())
+        with patch.dict(os.environ, {}, clear=True):
+            # no console directive stored -> default on
+            self.assertTrue(updater.auto_update_enabled())
+
+    def test_background_download_is_on_by_default_but_manual_check_is_unchanged(self):
         from app import updater
         with patch.dict(os.environ, {}, clear=True), patch.object(updater, "is_packaged", return_value=True), patch.object(updater.threading, "Thread") as thread:
+            updater.stage_in_background()
+            thread.assert_called_once()
+        with patch.object(updater, "is_packaged", return_value=False), patch.object(updater.threading, "Thread") as thread:
             updater.stage_in_background()
             thread.assert_not_called()
         frontend = Path(__file__).resolve().parents[1] / "frontend/src"

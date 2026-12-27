@@ -174,6 +174,7 @@ export interface ClientDetail {
   city: string;
   note: string;
   about: string;
+  auto_update: boolean;
   created_at: string | null;
   license: License | null;
   installations: Installation[];

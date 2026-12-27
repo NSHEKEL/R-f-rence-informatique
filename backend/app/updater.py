@@ -341,6 +341,23 @@ def _download(url: str, destination: Path) -> None:
     ) from last
 
 
+def _short(path: Path) -> str:
+    """8.3 ASCII-only form of a path, for files cmd.exe reads.
+
+    Batch files are decoded in the console OEM codepage, not UTF-8: an
+    accented user folder (« Ange Éric ») breaks every path the script
+    references. Short names are pure ASCII on every Windows volume; the
+    plain path is the fallback when they are disabled.
+    """
+    if sys.platform != "win32":
+        return str(path)
+    import ctypes
+
+    buffer = ctypes.create_unicode_buffer(1024)
+    length = ctypes.windll.kernel32.GetShortPathNameW(str(path), buffer, 1024)
+    return buffer.value if length else str(path)
+
+
 SWAP_SCRIPT = """@echo off
 rem Replaces the running executable once it has exited, then restarts it.
 timeout /t 3 /nobreak >nul
@@ -350,9 +367,70 @@ if errorlevel 1 (
   timeout /t 2 /nobreak >nul
   goto retry
 )
-start "" "{current}"
+start "" "{current}" {args}
 del "%~f0"
 """
+
+
+def _relaunch_args() -> str:
+    """Command-line flags the updated copy must keep (--server, headless…).
+
+    A portable server restarted without them would silently come back in
+    desktop mode. list2cmdline gives the quoting Windows batch expects.
+    """
+    return subprocess.list2cmdline(sys.argv[1:])
+
+
+def _install_command(installer: Path) -> str:
+    """One cmd /c line: install once the app has exited, then relaunch it.
+
+    Inline rather than a batch file: a script sitting in a writable folder
+    can be edited while the installer runs (cmd reads batch files lazily),
+    which would execute arbitrary commands with the installer's rights.
+    The command line itself is fixed once the process starts — and being
+    Unicode end to end, accented paths survive every console codepage.
+    """
+    exe = Path(sys.executable).resolve()
+    args = _relaunch_args()
+    inner = (
+        # ping rather than timeout: timeout exits with an error whenever
+        # stdin is redirected, which would abort the whole && chain.
+        f"ping 127.0.0.1 -n 4 >nul && "
+        f'"{installer}" /SILENT /NORESTART && '
+        f'start "" "{exe}"'
+    )
+    if args:
+        inner += f" {args}"
+    return f'cmd /c "{inner}"'
+
+
+def _launch_elevated(installer: Path) -> bool:
+    """Run the install command with the rights the installer requires.
+
+    Already SYSTEM/administrator: plain detached start. Otherwise the
+    installer would silently refuse to run (CreateProcess cannot elevate),
+    so go through ShellExecute "runas" — one consent prompt per update.
+    """
+    import ctypes
+
+    if sys.platform != "win32":
+        return False
+    command = _install_command(installer)
+    try:
+        admin = bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:  # noqa: BLE001
+        admin = False
+    if admin:
+        subprocess.Popen(
+            command,
+            close_fds=True,
+            creationflags=getattr(subprocess, "DETACHED_PROCESS", 0),
+        )
+        return True
+    code = ctypes.windll.shell32.ShellExecuteW(
+        None, "runas", "cmd.exe", command[len("cmd "):], None, 0
+    )
+    return int(code) > 32
 
 
 def install(release: Release) -> Path:
@@ -375,11 +453,10 @@ def install(release: Release) -> Path:
             )
         staged = Path(tempfile.gettempdir()) / "EasyGest_Setup.exe"
         _download(release.installer_url, staged)
-        subprocess.Popen(
-            [str(staged), "/SILENT", "/NORESTART", "/RESTARTAPPLICATIONS"],
-            close_fds=True,
-            creationflags=getattr(subprocess, "DETACHED_PROCESS", 0),
-        )
+        if not _launch_elevated(staged):
+            raise UpdateError(
+                "Installation refusée : les droits administrateur sont nécessaires."
+            )
         return staged
 
     if not release.download_url:
@@ -390,7 +467,7 @@ def install(release: Release) -> Path:
 
     script = Path(tempfile.gettempdir()) / "easygest_update.bat"
     script.write_text(
-        SWAP_SCRIPT.format(new=staged, current=current), encoding="utf-8"
+        SWAP_SCRIPT.format(new=_short(staged), current=_short(current), args=_relaunch_args()), encoding="utf-8"
     )
     subprocess.Popen(
         ["cmd", "/c", "start", "", "/min", str(script)],
@@ -420,13 +497,20 @@ def pending_update() -> tuple[str, Path] | None:
     try:
         data = json.loads(marker.read_text(encoding="utf-8"))
         version = str(data.get("version", ""))
-        target = Path(str(data.get("file", "")))
+        target = Path(str(data.get("file", "") or "."))
     except (OSError, json.JSONDecodeError, ValueError):
         return None
-    if not version or not target.exists() or not is_newer(version, APP_VERSION):
+    file = str(data.get("file", ""))
+    if file and not target.exists():
         clear_pending()
         return None
-    return version, target
+    if not file and not is_installed():
+        clear_pending()
+        return None
+    if not version or not is_newer(version, APP_VERSION):
+        clear_pending()
+        return None
+    return version, (target if file else None)
 
 
 def clear_pending() -> None:
@@ -434,7 +518,8 @@ def clear_pending() -> None:
     try:
         if pending.exists():
             data = json.loads(pending.read_text(encoding="utf-8"))
-            Path(str(data.get("file", ""))).unlink(missing_ok=True)
+            if str(data.get("file", "")):
+                Path(str(data.get("file", ""))).unlink(missing_ok=True)
     except (OSError, json.JSONDecodeError, ValueError):
         pass
     pending.unlink(missing_ok=True)
@@ -459,12 +544,22 @@ def stage_update() -> str:
     clear_pending()
 
     installed = is_installed()
-    url = release.installer_url if installed else release.download_url
+    if installed:
+        if not release.installer_url:
+            raise UpdateError("Aucun installateur EasyGest_Setup.exe dans cette version.")
+        # Only the version is remembered: the installer will be fetched
+        # again over HTTPS at apply time. The data directory is writable by
+        # every Windows account of the computer — a file staged there for
+        # days could be swapped, and the boot task runs as SYSTEM.
+        _marker().write_text(
+            json.dumps({"version": release.version, "file": ""}),
+            encoding="utf-8",
+        )
+        return release.version
+    url = release.download_url
     if not url:
         raise UpdateError("Aucun fichier d'installation dans cette version.")
-    target = _staging_dir() / (
-        "EasyGest_Setup.exe" if installed else Path(sys.executable).name
-    )
+    target = _staging_dir() / Path(sys.executable).name
     _download(url, target)
     _marker().write_text(
         json.dumps({"version": release.version, "file": str(target)}),
@@ -481,16 +576,28 @@ def apply_pending() -> bool:
     _version, staged = pending
     try:
         if is_installed():
-            subprocess.Popen(
-                [str(staged), "/SILENT", "/NORESTART", "/RESTARTAPPLICATIONS"],
-                close_fds=True,
-                creationflags=getattr(subprocess, "DETACHED_PROCESS", 0),
-            )
+            # Fetch the installer again, over HTTPS, at apply time: whatever a
+            # local user planted in the writable data directory is never run.
+            try:
+                release = latest_release()
+                if not is_newer(release.version, APP_VERSION):
+                    # The staged release was withdrawn and an older one is
+                    # exposed again: never downgrade, drop the marker.
+                    clear_pending()
+                    return False
+                if not release.installer_url:
+                    return False
+                fresh = Path(tempfile.gettempdir()) / "EasyGest_Setup_update.exe"
+                _download(release.installer_url, fresh)
+            except UpdateError:
+                return False  # offline at boot: start normally, retry next time
+            if not _launch_elevated(fresh):
+                return False
         else:
             current = Path(sys.executable).resolve()
             script = Path(tempfile.gettempdir()) / "easygest_update.bat"
             script.write_text(
-                SWAP_SCRIPT.format(new=staged, current=current), encoding="utf-8"
+                SWAP_SCRIPT.format(new=_short(staged), current=_short(current), args=_relaunch_args()), encoding="utf-8"
             )
             subprocess.Popen(
                 ["cmd", "/c", "start", "", "/min", str(script)],
@@ -503,17 +610,50 @@ def apply_pending() -> bool:
     return True
 
 
+def auto_update_enabled() -> bool:
+    """Whether this installation may download and apply updates by itself.
+
+    On by default; the software owner can switch a client off from his
+    console — the decision travels inside the signed licence. The
+    EASYGEST_AUTO_UPDATE=0 environment variable stays a hard local kill
+    switch for pilot machines. Without any central answer yet (fresh
+    install, first hour), the default applies.
+    """
+    if os.getenv("EASYGEST_AUTO_UPDATE", "1") == "0":
+        return False
+    try:
+        from .database import SessionLocal
+        from .models import LicenseState
+
+        with SessionLocal() as db:
+            row = db.query(LicenseState).first()
+            if row is not None and row.directives_state:
+                state = json.loads(row.directives_state)
+                if isinstance(state, dict) and "auto_update" in state:
+                    return bool(state["auto_update"])
+    except Exception:  # noqa: BLE001 - an update check must never block anything
+        pass
+    return True
+
+
 def stage_in_background(delay: float = 20.0) -> None:
-    """Prepare a version only when automatic updates were explicitly enabled."""
-    if not is_packaged() or os.getenv("EASYGEST_AUTO_UPDATE", "0") != "1":
+    """Prepare versions in the background while updates stay enabled.
+
+    The switch is read again at every pass, so a console change applies
+    within hours without restarting the application.
+    """
+    if not is_packaged():
         return
 
     def run() -> None:
         time.sleep(delay)
         while True:
             try:
-                stage_update()
+                if auto_update_enabled():
+                    stage_update()
             except UpdateError:
+                pass
+            except Exception:  # noqa: BLE001 - never kill the loop
                 pass
             time.sleep(6 * 3600)
 

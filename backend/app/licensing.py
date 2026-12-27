@@ -389,6 +389,11 @@ def apply_directives(db: Session, row: LicenseState, directives: dict) -> None:
         applied = {}
     changed = False
 
+    auto_update = directives.get("auto_update")
+    if isinstance(auto_update, bool) and applied.get("auto_update") != auto_update:
+        applied["auto_update"] = auto_update
+        changed = True
+
     about = directives.get("about")
     if isinstance(about, str) and applied.get("about") != about:
         settings = db.query(CompanySettings).order_by(CompanySettings.id).first()

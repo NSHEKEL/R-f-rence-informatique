@@ -782,18 +782,19 @@ def _selftest(url: str) -> None:
 
 
 def _auto_update() -> None:
-    """Automatic installation is opt-in, including already staged versions."""
-    if os.getenv("EASYGEST_AUTO_UPDATE", "0") != "1":
-        return
+    """Automatic installation, controlled from the owner's console."""
     from app import updater
 
     try:
-        if updater.apply_pending():
+        if updater.auto_update_enabled() and updater.apply_pending():
             raise SystemExit(0)
     except SystemExit:
         raise
     except Exception:  # noqa: BLE001 - an update must never block the start
         traceback.print_exc()
+    # The worker starts even while updates are disabled: it re-reads the
+    # console switch at every pass, so re-enabling a shop resumes the
+    # downloads within hours without waiting for a restart.
     updater.stage_in_background()
 
 
