@@ -207,6 +207,7 @@ public class MainActivity extends AppCompatActivity {
 
         currentPageUrl = server;
         webView.loadUrl(server);
+        AppUpdater.check(this);
     }
 
     /**
