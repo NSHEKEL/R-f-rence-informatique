@@ -120,7 +120,7 @@ def dashboard(
     stats.new_installations = sum(
         1
         for row in installations
-        if row.created_at and row.created_at >= threshold
+        if aware(row.created_at) and aware(row.created_at) >= threshold
     )
     stats.signups = _signups(clients)
     return stats
