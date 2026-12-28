@@ -54,6 +54,67 @@ def health():
     return {"status": "ok", "service": "central", "version": APP_VERSION}
 
 
+# --------------------------------------------------------- mobile updates
+
+RELEASES_PAGE = "https://github.com/NSHEKEL/R-f-rence-informatique/releases/latest"
+APK_DOWNLOAD = (
+    "https://github.com/NSHEKEL/R-f-rence-informatique/releases"
+    "/latest/download/EasyGest.apk"
+)
+_mobile_release_cache: tuple[float, str] | None = None
+
+
+def _published_mobile_version() -> str:
+    """Version of the latest public release, from the GitHub redirect.
+
+    /releases/latest answers a redirect to the tag without any API rate
+    limit. Cached one hour: every phone asks at startup, and a release
+    an hour late changes nothing in practice. On any network failure the
+    central's own version is answered — the phones then simply see no
+    update, never a wrong one.
+    """
+    global _mobile_release_cache
+    import time
+    import urllib.request
+
+    now = time.monotonic()
+    if _mobile_release_cache is not None and now - _mobile_release_cache[0] < 3600:
+        return _mobile_release_cache[1]
+    version = APP_VERSION
+    try:
+
+        class NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg, headers, newurl):
+                return None
+
+        opener = urllib.request.build_opener(NoRedirect)
+        request = urllib.request.Request(
+            RELEASES_PAGE, headers={"User-Agent": f"EasyGest/{APP_VERSION}"}
+        )
+        try:
+            opener.open(request, timeout=10)
+        except urllib.error.HTTPError as answer:
+            if answer.code in (301, 302, 303, 307, 308):
+                location = answer.headers.get("Location", "")
+                tag = location.rstrip("/").rsplit("/", 1)[-1]
+                if tag.startswith("v") and tag[1:].count(".") == 2:
+                    version = tag[1:]
+    except Exception:  # noqa: BLE001 - discovery must never break the endpoint
+        pass
+    _mobile_release_cache = (now, version)
+    return version
+
+
+@app.get("/api/central/app-version")
+def mobile_app_version():
+    """Latest published mobile application, checked by the phones at startup."""
+    return {
+        "version": _published_mobile_version(),
+        "apk_url": APK_DOWNLOAD,
+        "current": APP_VERSION,
+    }
+
+
 def _console_dir() -> Path | None:
     """The console is a route of the EasyGest frontend build.
 
