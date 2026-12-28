@@ -167,6 +167,16 @@ def apply_pending_restore(current: Path) -> None:
             connection.close()
     except sqlite3.Error:
         pass
+    # The cached replication snapshot still holds the pre-restore database.
+    # Non-fatal: a locked file on Windows must never abort the unlock above.
+    try:
+        (data_dir() / "standby-source.zip").unlink(missing_ok=True)
+    except OSError:
+        pass
+    try:
+        (data_dir() / "last-restore.txt").write_text("1", encoding="ascii")
+    except OSError:
+        pass
 
 
 def backups_dir() -> Path:
